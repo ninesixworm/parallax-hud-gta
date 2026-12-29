@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <cstddef>
 #include <limits>
 #include <map>
@@ -12,21 +13,37 @@
 #include <utility>
 
 #include "core/Log.h"
+#include "core/bake/Pattern.h"
 #include "core/files/Textures.h"
 
 namespace parallax::sa::baker
 {
     namespace
     {
-        // Definition files with things that the map leaves out: plants, lamps, crates, the bed of the sea.
-        constexpr std::string_view kLeftOut[] = {"vegepart",  "procobj", "dynamic",  "dynamic2", "barriers",
-                                                 "multiobj",  "seabed",  "levelxre", "veh_mods"};
+        // Definition files with things that the map leaves out, such as plants and road blocks.
+        constexpr std::string_view kLeftOut[] = {"vegepart", "procobj", "barriers", "levelxre", "veh_mods"};
         constexpr int kHour = 12;
+        constexpr std::string_view kSeabed = "seabed"; // the group with the bottom of the sea
 
-        // Simple models that the game shows far away, in place of the real ones.
-        bool IsSimpleModel(std::string_view model)
+        // Fences that break when a car drives into them.
+        bool IsBreakableFence(std::string_view model)
         {
-            return model.contains("lod");
+            static const bake::Pattern fence(R"(^dyn_(mesh|f_))");
+            return fence.IsIn(model);
+        }
+
+        // Things that the map can do without, one by one.
+        bool IsLeftOut(const files::ObjectDefinition& object)
+        {
+            // The game shows these far away, in place of the real ones.
+            if (object.model.contains("lod"))
+            {
+                return true;
+            }
+            // Of the lamps, boxes and other small things, only a few are large enough for the map.
+            static const bake::Pattern large(R"(crane_|^dyn_(garrage|outhouse|porch)|^(big)?billb(d\d|rd)$)");
+            const bool isSmall = object.group == "dynamic" || object.group == "dynamic2";
+            return isSmall && !large.IsIn(object.model) && !IsBreakableFence(object.model);
         }
 
         // The numbers of things in the order in which a disk reads them the fastest.
@@ -98,6 +115,108 @@ namespace parallax::sa::baker
             }
             return nullptr;
         }
+
+        // Many pavements are named after the lawn beside them, but grass and soil always have a color.
+        bool IsColorless(const files::TextureSummary& texture)
+        {
+            const float brightness = (texture.red + texture.green + texture.blue) / 3.0f + 1.0f;
+            const float greener = (texture.green - (texture.red + texture.blue) / 2.0f) / brightness;
+            const float redder = (texture.red - texture.blue) / brightness;
+            return std::fabs(greener) < 0.045f && redder < 0.065f;
+        }
+
+        // The bed of the sea reaches up to the beaches, and only that part of it can be seen.
+        void LeaveOutDeepFaces(files::Model& model, const Place& place)
+        {
+            constexpr float kDeep = -1.0f;
+            std::erase_if(model.triangles, [&](const files::ModelTriangle& triangle)
+            {
+                return std::ranges::all_of(triangle.corners,
+                                           [&](std::uint32_t corner) { return place(model.corners[corner]).z < kDeep; });
+            });
+        }
+
+        // A breakable fence consists of hundreds of splinters. Together they are one flat sheet, with the texture that covers
+        // most of it.
+        files::Model MakeSheet(const files::Model& model)
+        {
+            const auto areaOf = [&](const files::ModelTriangle& triangle)
+            {
+                const auto& [a, b, c] = triangle.corners;
+                return Length(Cross(model.corners[b] - model.corners[a], model.corners[c] - model.corners[a]));
+            };
+            std::vector<float> areas(model.materials.size());
+            for (const files::ModelTriangle& triangle : model.triangles)
+            {
+                areas[triangle.material] += areaOf(triangle);
+            }
+            if (areas.empty())
+            {
+                return model;
+            }
+            const auto material = static_cast<std::uint32_t>(std::ranges::max_element(areas) - areas.begin());
+
+            // The largest triangle tells how the texture lies on the whole sheet.
+            constexpr float kFar = 1e9f;
+            Vec3 low{kFar, kFar, kFar};
+            Vec3 high{-kFar, -kFar, -kFar};
+            const files::ModelTriangle* largest = nullptr;
+            float most = 0.0f;
+            for (const files::ModelTriangle& triangle : model.triangles)
+            {
+                if (triangle.material != material)
+                {
+                    continue;
+                }
+                for (const std::uint32_t corner : triangle.corners)
+                {
+                    const Vec3& at = model.corners[corner];
+                    low = {std::min(low.x, at.x), std::min(low.y, at.y), std::min(low.z, at.z)};
+                    high = {std::max(high.x, at.x), std::max(high.y, at.y), std::max(high.z, at.z)};
+                }
+                if (const float area = areaOf(triangle); area > most)
+                {
+                    most = area;
+                    largest = &triangle;
+                }
+            }
+            if (largest == nullptr)
+            {
+                return model;
+            }
+            const bool isAlongX = high.x - low.x > high.y - low.y;
+            const auto along = [isAlongX](const Vec3& at) { return isAlongX ? at.x : at.y; };
+            const auto& [a, b, c] = largest->corners;
+            const Vec3 origin = model.corners[a];
+            const Vec3 first = model.corners[b] - origin;
+            const Vec3 second = model.corners[c] - origin;
+            const float turn = along(first) * second.z - first.z * along(second);
+
+            files::Model sheet;
+            sheet.materials = {model.materials[material]};
+            const Vec3 middle = (low + high) * 0.5f;
+            constexpr std::pair<bool, bool> kCorners[] = {{false, false}, {true, false}, {true, true}, {false, true}};
+            for (const auto& [isRight, isTop] : kCorners)
+            {
+                const Vec3 corner{isAlongX ? (isRight ? high.x : low.x) : middle.x,
+                                  isAlongX ? middle.y : (isRight ? high.y : low.y), isTop ? high.z : low.z};
+                sheet.corners.push_back(corner);
+                files::TextureCoordinate place = model.coordinates[a];
+                if (std::fabs(turn) > 1e-6f)
+                {
+                    const Vec3 way = corner - origin;
+                    const float shareB = (along(way) * second.z - way.z * along(second)) / turn;
+                    const float shareC = (along(first) * way.z - first.z * along(way)) / turn;
+                    place.u += (model.coordinates[b].u - model.coordinates[a].u) * shareB +
+                               (model.coordinates[c].u - model.coordinates[a].u) * shareC;
+                    place.v += (model.coordinates[b].v - model.coordinates[a].v) * shareB +
+                               (model.coordinates[c].v - model.coordinates[a].v) * shareC;
+                }
+                sheet.coordinates.push_back(place);
+            }
+            sheet.triangles = {{{0, 1, 2}, 0}, {{0, 2, 3}, 0}};
+            return sheet;
+        }
     }
 
     Place::Place(const files::Placement& placement) : offset_(placement.position)
@@ -115,7 +234,7 @@ namespace parallax::sa::baker
     {
         std::vector<files::Placement> placements = files::OutdoorPlacements(level, kHour, kLeftOut);
         std::erase_if(placements,
-                      [&](const files::Placement& placement) { return IsSimpleModel(level.objects.at(placement.object).model); });
+                      [&](const files::Placement& placement) { return IsLeftOut(level.objects.at(placement.object)); });
 
         // Every model and every dictionary is read once, however often it is used.
         std::vector<const files::ObjectDefinition*> definitions; // one for each model
@@ -149,9 +268,13 @@ namespace parallax::sa::baker
         {
             files::Model model = files::ReadModel(data, definitions[i]->isAnimated ? files::ModelParts::InTheirPlaces
                                                                                    : files::ModelParts::AtTheOrigin);
-            const bool hasBars = std::ranges::any_of(model.materials, [](const files::Material& material)
-                                                     { return material.hasHoles && IsPatternOfBars(material.texture); });
-            if (hasBars)
+            if (IsBreakableFence(definitions[i]->model))
+            {
+                model = MakeSheet(model);
+            }
+            const bool hasPattern = std::ranges::any_of(model.materials, [](const files::Material& material)
+            { return material.hasHoles && SurfaceOf(material.texture) != Surface::Nothing; });
+            if (hasPattern)
             {
                 for (const files::ModelTriangle& triangle : model.triangles)
                 {
@@ -210,6 +333,10 @@ namespace parallax::sa::baker
                         texture.green = colors->green;
                         texture.blue = colors->blue;
                         texture.opacity = colors->opacity;
+                        if ((texture.surface == Surface::Grass || texture.surface == Surface::Dirt) && IsColorless(*colors))
+                        {
+                            texture.surface = Surface::Pavement;
+                        }
                     }
                     world.textures.push_back(std::move(texture));
                 }
@@ -217,6 +344,15 @@ namespace parallax::sa::baker
             }
         }
         dictionaries.clear();
+
+        for (const files::Placement& placement : placements)
+        {
+            const files::ObjectDefinition& object = level.objects.at(placement.object);
+            if (object.group == kSeabed)
+            {
+                LeaveOutDeepFaces(models[modelNumbers.at(object.model)], Place(placement)); // each stands only once
+            }
+        }
 
         std::vector<std::uint32_t> firstCorner;
         std::vector<const files::Placement*> places;
@@ -232,7 +368,7 @@ namespace parallax::sa::baker
                 continue;
             }
             const auto faceCount = static_cast<std::uint32_t>(model.triangles.size());
-            world.objects.push_back({object.model, number, faces, faceCount});
+            world.objects.push_back({object.model, number, faces, faceCount, object.group == kSeabed});
             firstCorner.push_back(corners);
             places.push_back(&placement);
             corners += static_cast<std::uint32_t>(model.corners.size());

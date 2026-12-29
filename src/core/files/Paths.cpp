@@ -1,9 +1,11 @@
 #include "core/files/Paths.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstddef>
 #include <format>
 #include <map>
+#include <set>
 #include <string>
 #include <unordered_map>
 #include <utility>
@@ -94,6 +96,71 @@ namespace parallax::files
         {
             return square << 16 | index;
         }
+
+        std::vector<RoadLink> ReadFootLinks(const std::vector<Square>& squares,
+                                            const std::unordered_map<std::uint32_t, std::uint32_t>& numbers)
+        {
+            std::set<std::pair<std::uint32_t, std::uint32_t>> pairs;
+            for (std::uint32_t s = 0; s < squares.size(); ++s)
+            {
+                const Square& square = squares[s];
+                for (std::uint32_t i = square.roadNodeCount; i < square.nodes.size(); ++i)
+                {
+                    const StoredNode& node = square.nodes[i];
+                    const std::uint32_t from = numbers.at(Key(s, i));
+                    const std::size_t end = node.firstLink + (node.flags & kLinkCount);
+                    for (std::size_t j = node.firstLink; j < std::min(end, square.links.size()); ++j)
+                    {
+                        const auto to = numbers.find(Key(square.links[j].square, square.links[j].index));
+                        if (to != numbers.end() && to->second != from)
+                        {
+                            pairs.insert(std::minmax(from, to->second));
+                        }
+                    }
+                }
+            }
+            std::vector<RoadLink> links;
+            for (const auto& [first, second] : pairs)
+            {
+                links.push_back({.first = first, .second = second, .lanes = 1, .twoWay = true, .forth = 1, .back = 1});
+            }
+            return links;
+        }
+
+        // In two places of the game a node lies on the hill or the roof above its road. No road is as steep as the ones that
+        // lead there, so the node gets the height of its neighbors.
+        void MendHeights(RoadNetwork& network)
+        {
+            constexpr float kSteepest = 2.5f;
+            constexpr float kHighest = 10.0f; // meters
+            struct Around
+            {
+                float heights = 0.0f;
+                int count = 0;
+                bool isSteep = true; // all of its roads
+            };
+            std::vector<Around> around(network.nodes.size());
+            for (const RoadLink& link : network.links)
+            {
+                const Vec3& first = network.nodes[link.first].position;
+                const Vec3& second = network.nodes[link.second].position;
+                const float climb = std::fabs(first.z - second.z);
+                const bool isSteep = climb > kHighest && climb > kSteepest * FlatDistance(first, second);
+                for (const auto& [node, other] : {std::pair(link.first, second.z), std::pair(link.second, first.z)})
+                {
+                    around[node].heights += other;
+                    ++around[node].count;
+                    around[node].isSteep = around[node].isSteep && isSteep;
+                }
+            }
+            for (std::size_t i = 0; i < around.size(); ++i)
+            {
+                if (around[i].count > 0 && around[i].isSteep)
+                {
+                    network.nodes[i].position.z = around[i].heights / static_cast<float>(around[i].count);
+                }
+            }
+        }
     }
 
     RoadNetwork ReadRoadNetwork(const std::vector<std::vector<std::byte>>& files)
@@ -116,7 +183,9 @@ namespace parallax::files
         }
 
         RoadNetwork network;
-        std::unordered_map<std::uint32_t, std::uint32_t> numbers; // of the nodes for cars
+        // The numbers of the nodes for cars, and those for people.
+        std::unordered_map<std::uint32_t, std::uint32_t> numbers;
+        std::unordered_map<std::uint32_t, std::uint32_t> footNumbers;
         for (std::uint32_t s = 0; s < squares.size(); ++s)
         {
             const Square& square = squares[s];
@@ -125,7 +194,8 @@ namespace parallax::files
                 const StoredNode& node = square.nodes[i];
                 if (i >= square.roadNodeCount)
                 {
-                    network.footpaths.push_back(Position(node));
+                    footNumbers[Key(s, i)] = static_cast<std::uint32_t>(network.footNodes.size());
+                    network.footNodes.push_back({Position(node)});
                 }
                 else if ((node.flags & kBoats) == 0)
                 {
@@ -190,6 +260,8 @@ namespace parallax::files
         {
             network.links.push_back(link);
         }
+        network.footLinks = ReadFootLinks(squares, footNumbers);
+        MendHeights(network);
         return network;
     }
 

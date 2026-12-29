@@ -118,6 +118,7 @@ Everything that makes the 3D map has unit tests: `src/core/files`, `src/core/bak
   ```
 
   The Release build of it is several times faster than the Debug one, and a Debug build of the mod uses the finished file. This saves waiting for the first start of a Debug build.
+- A Debug build has a form for writing down flaws. Point the ring at the flaw and press **M**, choose the kind and the priority with the arrow keys, type what is wrong, and press **Enter**. Every report is a picture with the text above it, `ParallaxHUD\bugs\bug-001.png` next to the ASI, and a line in `bugs.jsonl` with the exact view of the camera. **F11** shows the speed and the place that the camera looks at.
 
 ## Code style
 

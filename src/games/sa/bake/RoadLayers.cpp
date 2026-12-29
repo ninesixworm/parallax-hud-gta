@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <iterator>
 #include <span>
 #include <utility>
 #include <vector>
@@ -32,18 +33,21 @@ namespace parallax::sa::baker
         class LandAbove
         {
         public:
-            explicit LandAbove(const HeightMap& surface) : surface_(surface)
+            LandAbove(const HeightMap& surface, std::span<const TunnelMouth> mouths, std::span<const RoadLine> lines)
+                : surface_(surface)
             {
+                std::vector<Vec3> places;
+                std::ranges::transform(mouths, std::back_inserter(places), &TunnelMouth::place);
+                std::ranges::for_each(lines, [&](const RoadLine& line) { FindPassages(line, places); });
+                open_ = PointIndex(std::move(places));
             }
 
-            // Roads in tunnels and under plazas are not to be seen, not even through the ground.
+            // Roads in tunnels and under plazas are not to be seen, not even through the ground. Only in the mouth of a
+            // tunnel and in a passage under a street one looks at them from the side.
             bool Hides(const Shape& shape) const
             {
-                constexpr float kAbove = 2.2f;
                 const Vec3 middle = MiddleOf(shape);
-                const int x = PixelOf(middle.x, LandHeights::kCell);
-                const int y = PixelOf(middle.y, LandHeights::kCell);
-                return HeightAt(x, y) >= middle.z + kAbove;
+                return IsUnderLand(middle) && !IsOpen(middle);
             }
 
             // A road does not dive under the bank beside it: where the ground is a little higher on all sides, the road
@@ -78,7 +82,42 @@ namespace parallax::sa::baker
                 return surface_.Near(x, y) * kHeightStep; // very low where there is no land
             }
 
+            bool IsUnderLand(const Vec3& place) const
+            {
+                constexpr float kAbove = 2.2f;
+                return HeightAt(PixelOf(place.x, LandHeights::kCell), PixelOf(place.y, LandHeights::kCell)) >= place.z + kAbove;
+            }
+
+            // Where a road crosses under another one that belongs to the land, like the streets on both sides of a cutting.
+            void FindPassages(const RoadLine& line, std::vector<Vec3>& places) const
+            {
+                constexpr float kLongest = 45.0f; // a longer one is a tunnel
+                const std::vector<float> distances = DistancesAlong(line.points);
+                std::vector<std::uint8_t> isCovered(line.Size());
+                std::ranges::transform(line.points, isCovered.begin(), [&](const Vec3& point) { return IsUnderLand(point); });
+                ForEachRun(isCovered, [&](std::size_t first, std::size_t end)
+                {
+                    if (isCovered[first] != 0 && first > 0 && end < line.Size() &&
+                        distances[end] - distances[first - 1] < kLongest)
+                    {
+                        places.insert(places.end(), line.points.begin() + static_cast<std::ptrdiff_t>(first) - 1,
+                                      line.points.begin() + static_cast<std::ptrdiff_t>(end) + 1);
+                    }
+                });
+            }
+
+            bool IsOpen(const Vec3& place) const
+            {
+                constexpr float kReach = 12.0f;
+                constexpr float kSameHeight = 2.0f;
+                bool result = false;
+                open_.ForEachWithin(place, kReach, [&](std::uint32_t i, float)
+                { result |= std::fabs(open_.Points()[i].z - place.z) < kSameHeight; });
+                return result;
+            }
+
             const HeightMap& surface_;
+            PointIndex open_; // tunnel mouths and passages
         };
 
         // Collects the triangles of one layer.
@@ -520,33 +559,45 @@ namespace parallax::sa::baker
         }
     }
 
-    void AddRoads(const RoadLines& lines, const RoadShapes& shapes, const Ground& ground, const HeightMap& surface,
-                  const ZoneMap& zones, const Workers& workers, bake::SceneBuilder& scene)
+    void AddRoads(const RoadLines& lines, const RoadShapes& shapes, std::span<const TunnelMouth> mouths,
+                  const Ground& ground, const HeightMap& surface, const ZoneMap& zones, const Workers& workers,
+                  bake::SceneBuilder& scene)
     {
-        const LandAbove land(surface);
+        const LandAbove land(surface, mouths, lines.lines);
         Layer roads(map::Layer::Roads, palette::kRoad);
         Layer highways(map::Layer::Highways, palette::kHighway);
         Layer edges(map::Layer::HighwayEdges, palette::kHighwayEdge);
         Layer rails(map::Layer::Tracks, palette::kRail);
+        Layer walks(map::Layer::Tracks, palette::kWalk);
         Layer dirt(map::Layer::Tracks, palette::kDirtRoad);
         for (const RoadSheet& sheet : shapes.sheets)
         {
             edges.AddVisible(sheet.edge, land);
-            if (sheet.kind != RoadKind::Dirt)
+            switch (sheet.kind)
             {
-                (sheet.kind == RoadKind::Rail      ? rails
-                 : sheet.kind == RoadKind::Highway ? highways
-                                                   : roads)
-                    .AddVisible(sheet.triangles, land);
-                continue;
-            }
-            for (const Shape& shape : sheet.triangles)
-            {
-                if (!land.Hides(shape))
+            case RoadKind::Highway:
+                highways.AddVisible(sheet.triangles, land);
+                break;
+            case RoadKind::Road:
+                roads.AddVisible(sheet.triangles, land);
+                break;
+            case RoadKind::Rail:
+                rails.AddVisible(sheet.triangles, land);
+                break;
+            case RoadKind::Walk:
+                walks.AddVisible(sheet.triangles, land);
+                break;
+            case RoadKind::Dirt:
+            case RoadKind::Path:
+                for (const Shape& shape : sheet.triangles)
                 {
-                    dirt.Add(land.Lifted(shape),
-                             {DirtColorAt(zones, shape[0]), DirtColorAt(zones, shape[1]), DirtColorAt(zones, shape[2])});
+                    if (!land.Hides(shape))
+                    {
+                        dirt.Add(land.Lifted(shape),
+                                 {DirtColorAt(zones, shape[0]), DirtColorAt(zones, shape[1]), DirtColorAt(zones, shape[2])});
+                    }
                 }
+                break;
             }
         }
 
@@ -557,8 +608,8 @@ namespace parallax::sa::baker
         Layer roadTunnels(map::Layer::Tunnels, palette::kRoad, kFaint);
         Layer highwayTunnels(map::Layer::Tunnels, palette::kHighway, kFaint);
         MarkPainter(lines, shapes, ground).Paint(land, laneLines, sleepers, stripes, roadTunnels, highwayTunnels);
-        for (const Layer* layer : {&dirt, &rails, &roads, &edges, &highways, &stripes, &sleepers, &laneLines, &roadTunnels,
-                                   &highwayTunnels})
+        for (const Layer* layer : {&dirt, &walks, &rails, &roads, &edges, &highways, &stripes, &sleepers, &laneLines,
+                                   &roadTunnels, &highwayTunnels})
         {
             layer->PutInto(scene, map::Detail::Full);
         }

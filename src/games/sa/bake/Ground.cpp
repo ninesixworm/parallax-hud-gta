@@ -33,6 +33,10 @@ namespace parallax::sa::baker
         // A surface this high above the lowest ground passes over it.
         constexpr float kAbove = 3.5f;
 
+        // The next floor of a house or of a garage lies this much lower.
+        constexpr float kLowestStorey = 2.4f;
+        constexpr float kHighestStorey = 7.5f;
+
         Window TileWindow(std::size_t tile)
         {
             const int x = static_cast<int>(tile % kTiles) * kTile;
@@ -56,7 +60,10 @@ namespace parallax::sa::baker
             kNatural = 2,
             kCeiling = 4,
             kLevel = 8,
-            kChosen = 16, // is ground
+            kChosen = 16,  // is ground
+            kPlate = 32,   // level, but its texture says nothing about ground
+            kTerrace = 64, // higher than the lowest ground, but one can step onto it: a quay or a square on a slope
+            kSeabed = 128,
         };
 
         // All surfaces above each other at every pixel of a window.
@@ -186,6 +193,18 @@ namespace parallax::sa::baker
             std::uint32_t size = 0;    // square meters
             std::uint32_t natural = 0; // how much of it is grass, rock and the like
             std::uint32_t ways = 0;    // how many points of the game's paths lie on it
+            // How many of its pixels lie so. Only known for high ones.
+            std::uint32_t besideGround = 0;
+            std::uint32_t overFloor = 0;
+            std::uint32_t onNature = 0;
+        };
+
+        // What lies around a pixel of a surface that is high above the ground.
+        enum Place : std::uint8_t
+        {
+            kBesideGround = 1, // there is ground beside it, at the same height
+            kOverFloor = 2,    // one storey below there is another floor
+            kOnNature = 4,     // it has no lower side, and what it hides is grass, rock and the like
         };
 
         // The parts in one tile of the map, before they are joined with the ones in the tiles beside it.
@@ -249,9 +268,10 @@ namespace parallax::sa::baker
             std::vector<std::vector<Vec3>> tiles_;
         };
 
-        // `core` is the tile without the margin of the layers; there must be no surfaces outside of it.
+        // `core` is the tile without the margin of the layers; there must be no surfaces outside of it. `places` has
+        // the bits of Place for each surface, or is empty.
         TileParts FindParts(const Layers& layers, const Window& core, const std::vector<std::uint8_t>& traits,
-                            const std::vector<Vec3>& ways)
+                            const std::vector<Vec3>& ways, const std::vector<std::uint8_t>& places = {})
         {
             const std::vector<Layers::Entry>& entries = layers.Entries();
             const std::vector<std::uint32_t>& faces = layers.Faces();
@@ -308,6 +328,10 @@ namespace parallax::sa::baker
                 Part& part = result.parts[number];
                 ++part.size;
                 part.natural += isNatural(i) ? 1 : 0;
+                const std::uint8_t place = places.empty() ? std::uint8_t{0} : places[i];
+                part.besideGround += (place & kBesideGround) != 0 ? 1 : 0;
+                part.overFloor += (place & kOverFloor) != 0 ? 1 : 0;
+                part.onNature += (place & kOnNature) != 0 ? 1 : 0;
                 TileParts::Vote& vote = first[entries[i].face];
                 if (vote.part == kNone)
                 {
@@ -403,6 +427,9 @@ namespace parallax::sa::baker
                         part.size += tiles[i].parts[j].size;
                         part.natural += tiles[i].parts[j].natural;
                         part.ways += tiles[i].parts[j].ways;
+                        part.besideGround += tiles[i].parts[j].besideGround;
+                        part.overFloor += tiles[i].parts[j].overFloor;
+                        part.onNature += tiles[i].parts[j].onNature;
                     }
                 }
             }
@@ -475,17 +502,18 @@ namespace parallax::sa::baker
         public:
             GroundFinder(const World& world, const WaterMap& water, const Workers& workers)
                 : world_(world), water_(water), workers_(workers), traits_(FindTraits()),
-                  index_(world, kIndexCell, [this](std::uint32_t face) { return (traits_[face] & (kCandidate | kCeiling)) != 0; })
+                  index_(world, kIndexCell,
+                         [this](std::uint32_t face) { return (traits_[face] & (kCandidate | kCeiling | kPlate)) != 0; })
             {
                 ground_.faces.assign(world.faces.size(), 0);
             }
 
             Ground Find(const files::RoadNetwork& roads, const std::vector<std::vector<Vec3>>& tracks)
             {
-                std::vector<Vec3> ways = roads.footpaths;
-                for (const files::RoadNode& node : roads.nodes)
+                std::vector<Vec3> ways;
+                for (const std::vector<files::RoadNode>* nodes : {&roads.footNodes, &roads.nodes})
                 {
-                    ways.push_back(node.position);
+                    std::ranges::transform(*nodes, std::back_inserter(ways), &files::RoadNode::position);
                 }
                 FindReachable(Ways(ways));
                 for (const std::vector<Vec3>& track : tracks)
@@ -501,6 +529,7 @@ namespace parallax::sa::baker
                     }
                 }
                 LeaveOutRoofs(Ways(ways));
+                FindYards();
                 MakePictures();
                 FindLand();
                 FillGaps();
@@ -539,7 +568,7 @@ namespace parallax::sa::baker
                     {
                         const Surface surface = SurfaceAt(face);
                         const float up = Upness(world_.At(face));
-                        std::uint8_t trait = 0;
+                        std::uint8_t trait = object.isSeabed ? kSeabed : 0;
                         const bool isWall = surface == Surface::Wall && (isHouse || up < 0.8f);
                         if (up > 0.35f && !isWall && surface != Surface::Nothing && surface != Surface::Roof &&
                             surface != Surface::Water)
@@ -557,6 +586,10 @@ namespace parallax::sa::baker
                         if (up > 0.5f)
                         {
                             trait |= kLevel;
+                        }
+                        if (up > 0.7f && surface == Surface::Wall)
+                        {
+                            trait |= kPlate;
                         }
                         traits[face] = trait;
                     }
@@ -702,24 +735,26 @@ namespace parallax::sa::baker
                     result.faces = layers.Faces();
                     result.ground.resize(result.faces.size());
                     result.garage.resize(result.faces.size());
-                    std::vector<std::uint8_t> isRaised(entries.size());
+                    std::vector<std::uint8_t> isHigh(entries.size());
+                    std::vector<std::uint8_t> isRaised(entries.size()); // the same, without the margin
                     for (std::size_t pixel = 0; pixel < layers.PixelCount(); ++pixel)
                     {
                         const int x = window.left + static_cast<int>(pixel % window.Width());
                         const int y = window.bottom + static_cast<int>(pixel / window.Width());
-                        if (!core.Contains(x, y))
-                        {
-                            continue;
-                        }
                         for (std::uint32_t i = layers.First(pixel); i < layers.First(pixel + 1); ++i)
                         {
                             const std::uint32_t number = entries[i].face;
                             const float height = isGround[i] ? entries[i].z - base.Data()[pixel] : 0.0f;
+                            isHigh[i] = height > kAbove;
+                            if (!core.Contains(x, y))
+                            {
+                                continue;
+                            }
                             const bool isUpper = height > 2.6f && garages[world_.objectOf[result.faces[number]]];
                             ++result.ground[number].all;
                             result.ground[number].yes += isGround[i];
                             result.garage[number] += isUpper;
-                            isRaised[i] = height > kAbove;
+                            isRaised[i] = isHigh[i];
                         }
                     }
 
@@ -738,8 +773,24 @@ namespace parallax::sa::baker
                         }
                     }
 
+                    const Layers ceilings(world_, index_, window, traits_, kCeiling);
+                    std::vector<std::uint8_t> places;
+                    for (std::size_t pixel = 0; pixel < layers.PixelCount(); ++pixel)
+                    {
+                        for (std::uint32_t i = layers.First(pixel); i < layers.First(pixel + 1); ++i)
+                        {
+                            if (isRaised[i] != 0)
+                            {
+                                const bool goesOn = HasBeside(layers, pixel, entries[i].z, kStep,
+                                                              [&](std::size_t, std::uint32_t other)
+                                                              { return isGround[other] != 0 && isHigh[other] == 0; });
+                                places.push_back(static_cast<std::uint8_t>((goesOn ? kBesideGround : 0) |
+                                                                           LookBelow(layers, ceilings, pixel, entries[i].z)));
+                            }
+                        }
+                    }
                     layers.Filter([&](std::size_t, std::uint32_t i) { return isRaised[i] != 0; });
-                    result.raised = FindParts(layers, core, traits_, ways.In(tile));
+                    result.raised = FindParts(layers, core, traits_, ways.In(tile), places);
                 });
 
                 std::vector<TileParts> raised(results.size());
@@ -750,6 +801,7 @@ namespace parallax::sa::baker
                 const MapParts parts(raised);
                 std::vector<Count> ground(world_.faces.size());
                 std::vector<std::uint32_t> roof(world_.faces.size());
+                std::vector<std::uint32_t> terrace(world_.faces.size());
                 for (std::size_t tile = 0; tile < results.size(); ++tile)
                 {
                     const Result& result = results[tile];
@@ -762,16 +814,25 @@ namespace parallax::sa::baker
                     for (const TileParts::Vote& vote : raised[tile].votes)
                     {
                         const Part& part = parts.Whole(tile, vote.part);
-                        const bool isRoof = part.ways == 0 && 2 * part.natural < part.size;
+                        // One can also walk onto a quay or a terrace from the ground beside it. The upper floors of a car
+                        // park touch the ground at the ramps, but there is a floor below them.
+                        constexpr std::uint32_t kLeastEdge = 8; // meters
+                        const bool goesOn = part.besideGround >= kLeastEdge &&
+                                            16 * part.besideGround * part.besideGround >= part.size &&
+                                            2 * part.overFloor < part.size;
+                        const bool hasNoWay = part.ways == 0 && 2 * part.natural < part.size;
                         // All upper levels of a garage already count.
                         const bool isGarage = garages[world_.objectOf[vote.face]] != 0;
-                        roof[vote.face] += isRoof && !isGarage ? vote.pixels : 0;
+                        roof[vote.face] += hasNoWay && !goesOn && !isGarage ? vote.pixels : 0;
+                        const bool isTerrace = hasNoWay && goesOn && 2 * part.onNature > part.size;
+                        terrace[vote.face] += isTerrace ? vote.pixels : 0;
                     }
                 }
                 for (std::size_t face = 0; face < ground.size(); ++face)
                 {
                     const bool isRoof = 2 * roof[face] > ground[face].all;
                     ground_.faces[face] = ground[face].Majority() && !isRoof ? Ground::kGround : 0;
+                    traits_[face] |= 2 * terrace[face] > ground[face].all ? kTerrace : 0;
                 }
                 for (const Result& result : results)
                 {
@@ -782,6 +843,270 @@ namespace parallax::sa::baker
                 }
             }
 
+            // What lies below a place of a surface, as bits of Place.
+            std::uint8_t LookBelow(const Layers& layers, const Layers& ceilings, std::size_t pixel, float z) const
+            {
+                constexpr float kThickest = 14.0f; // for the deck of a bridge
+                const auto isNatural = [&](const Layers::Entry& entry)
+                { return (traits_[layers.Faces()[entry.face]] & kNatural) != 0; };
+                bool hasFloor = false;
+                const Layers::Entry* lowest = nullptr;
+                for (const Layers::Entry& entry : layers.At(pixel))
+                {
+                    const float below = z - entry.z;
+                    hasFloor |= below > kLowestStorey && below < kHighestStorey && !isNatural(entry);
+                    lowest = lowest == nullptr || entry.z < lowest->z ? &entry : lowest;
+                }
+                const bool hasLowerSide = std::ranges::any_of(ceilings.At(pixel), [&](const Layers::Entry& entry)
+                { return entry.z < z - 0.1f && entry.z > z - kThickest; });
+                const bool isOnNature = lowest != nullptr && isNatural(*lowest) && !hasLowerSide;
+                return static_cast<std::uint8_t>((hasFloor ? kOverFloor : 0) | (isOnNature ? kOnNature : 0));
+            }
+
+            // Step 3: yards and terraces, although the names of their textures say nothing about ground. From most of their
+            // sides one can step onto them. A roof can be level with the street behind the house, but on its other sides it
+            // ends in the air. And a gallery is no ground, although the game has a path on it: there is ground below it.
+            void FindYards()
+            {
+                MarkChosen();
+                struct Result
+                {
+                    std::vector<std::uint32_t> faces;
+                    std::vector<Count> yards; // how many pixels of these faces belong to a yard
+                    // Faces without a pixel, in a yard and in a gallery.
+                    std::vector<std::uint32_t> tinyYards;
+                    std::vector<std::uint32_t> tinyFloors;
+                };
+                std::vector<Result> results(static_cast<std::size_t>(kTiles) * kTiles);
+                ForEachTile([&](std::size_t tile, const Window& core)
+                {
+                    const Window window = core.Grown(kMargin, kMapSide);
+                    const Layers plates(world_, index_, window, traits_, kPlate);
+                    const std::vector<Layers::Entry>& entries = plates.Entries();
+                    if (entries.empty())
+                    {
+                        return;
+                    }
+                    bake::Sets sets = JoinPlates(plates);
+                    const std::vector<Yard> yards = MeasureYards(plates, sets, window);
+
+                    Result& result = results[tile];
+                    result.faces = plates.Faces();
+                    result.yards.resize(result.faces.size());
+                    std::vector<std::uint8_t> hasPixels(result.faces.size());
+                    Grid<float> yardHeights(window.Width(), window.Height(), kNoSurface);
+                    Grid<float> floorHeights(window.Width(), window.Height(), kNoSurface);
+                    for (std::size_t pixel = 0; pixel < plates.PixelCount(); ++pixel)
+                    {
+                        const int x = window.left + static_cast<int>(pixel % window.Width());
+                        const int y = window.bottom + static_cast<int>(pixel / window.Width());
+                        for (std::uint32_t i = plates.First(pixel); i < plates.First(pixel + 1); ++i)
+                        {
+                            const bool isYard = yards[sets.Group(i)].IsGround();
+                            hasPixels[entries[i].face] = 1;
+                            (isYard ? yardHeights : floorHeights).Data()[pixel] = entries[i].z;
+                            if (core.Contains(x, y))
+                            {
+                                ++result.yards[entries[i].face].all;
+                                result.yards[entries[i].face].yes += isYard ? 1 : 0;
+                            }
+                        }
+                    }
+                    for (std::size_t i = 0; i < result.faces.size(); ++i)
+                    {
+                        const Vec3 middle = world_.At(result.faces[i]).Middle();
+                        const int x = PixelOf(middle.x);
+                        const int y = PixelOf(middle.y);
+                        if (hasPixels[i] != 0 || !core.Contains(x, y))
+                        {
+                            continue;
+                        }
+                        const auto isIn = [&](const Grid<float>& heights)
+                        { return std::fabs(middle.z - heights.At(x - window.left, y - window.bottom)) < kStep; };
+                        if (isIn(yardHeights))
+                        {
+                            result.tinyYards.push_back(result.faces[i]);
+                        }
+                        else if (isIn(floorHeights))
+                        {
+                            result.tinyFloors.push_back(result.faces[i]);
+                        }
+                    }
+                });
+
+                std::vector<Count> yards(world_.faces.size());
+                for (const Result& result : results)
+                {
+                    for (std::size_t i = 0; i < result.faces.size(); ++i)
+                    {
+                        yards[result.faces[i]].all += result.yards[i].all;
+                        yards[result.faces[i]].yes += result.yards[i].yes;
+                    }
+                }
+                for (std::size_t face = 0; face < yards.size(); ++face)
+                {
+                    if (yards[face].all > 0)
+                    {
+                        const bool isYard = yards[face].Majority();
+                        ground_.faces[face] = isYard ? Ground::kGround : 0;
+                        hasPixels_[face] |= isYard;
+                    }
+                }
+                for (const Result& result : results)
+                {
+                    for (const std::uint32_t face : result.tinyYards)
+                    {
+                        ground_.faces[face] = Ground::kGround;
+                    }
+                    for (const std::uint32_t face : result.tinyFloors)
+                    {
+                        ground_.faces[face] = 0;
+                    }
+                }
+            }
+
+            // A level surface that one can walk over, with a texture that says nothing about ground.
+            struct Yard
+            {
+                std::uint32_t size = 0;    // square meters
+                std::uint32_t known = 0;   // how much of it already counts as ground
+                std::uint32_t edges = 0;   // where other ground goes on beside it, in meters
+                std::uint32_t drops = 0;   // where other ground beside it lies lower
+                std::uint32_t covers = 0;  // how much other ground it covers
+                std::uint32_t storeys = 0; // and how much of that is only one storey lower
+
+                bool IsGround() const
+                {
+                    constexpr std::uint32_t kLeast = 12;
+                    constexpr std::uint32_t kLeastEdge = 6;
+                    if (2 * known > size)
+                    {
+                        return drops <= edges || 4 * storeys <= size;
+                    }
+                    return size >= kLeast && edges >= kLeastEdge && edges >= drops + covers;
+                }
+            };
+
+            static bake::Sets JoinPlates(const Layers& plates)
+            {
+                const std::vector<Layers::Entry>& entries = plates.Entries();
+                bake::Sets sets(entries.size());
+                for (std::size_t pixel = 0; pixel < plates.PixelCount(); ++pixel)
+                {
+                    for (std::uint32_t i = plates.First(pixel); i < plates.First(pixel + 1); ++i)
+                    {
+                        for (std::uint32_t j = i + 1; j < plates.First(pixel + 1); ++j)
+                        {
+                            if (std::fabs(entries[i].z - entries[j].z) < kSame)
+                            {
+                                sets.Join(i, j);
+                            }
+                        }
+                        HasBeside(plates, pixel, entries[i].z, kStep, [&](std::size_t, std::uint32_t j)
+                        {
+                            sets.Join(i, j);
+                            return false; // go on with the others
+                        });
+                    }
+                }
+                return sets;
+            }
+
+            std::vector<Yard> MeasureYards(const Layers& plates, bake::Sets& sets, const Window& window) const
+            {
+                constexpr float kStepUp = 1.0f; // a flight of stairs has no pixels of its own
+                Layers ground(world_, index_, window, traits_, kChosen);
+                ground.Filter([&](std::size_t, std::uint32_t i)
+                { return (traits_[ground.Faces()[ground.Entries()[i].face]] & kPlate) == 0; });
+                const std::vector<Layers::Entry>& entries = plates.Entries();
+                std::vector<Yard> yards(sets.Number());
+                for (std::size_t pixel = 0; pixel < plates.PixelCount(); ++pixel)
+                {
+                    for (std::uint32_t i = plates.First(pixel); i < plates.First(pixel + 1); ++i)
+                    {
+                        Yard& yard = yards[sets.Group(i)];
+                        ++yard.size;
+                        yard.known += ground_.faces[plates.Faces()[entries[i].face]] != 0 ? 1 : 0;
+                        const float z = entries[i].z;
+                        const auto has = [&](std::size_t place, float lowest, float highest)
+                        {
+                            return std::ranges::any_of(ground.At(place), [&](const Layers::Entry& entry)
+                            { return entry.z - z >= lowest && entry.z - z <= highest; });
+                        };
+                        if (has(pixel, -kStepUp, kStepUp))
+                        {
+                            ++yard.edges;
+                        }
+                        else if (has(pixel, kNoSurface, -kStepUp))
+                        {
+                            ++yard.covers;
+                            yard.storeys += has(pixel, -kHighestStorey, -kLowestStorey) ? 1 : 0;
+                        }
+                        ForEachBeside(plates, pixel, [&](std::size_t place)
+                        {
+                            const std::span<const Layers::Entry> there = plates.At(place);
+                            if (std::ranges::none_of(there, [&](const Layers::Entry& entry)
+                                                     { return std::fabs(entry.z - z) <= kStep; }))
+                            {
+                                const bool goesOn = has(place, -kStepUp, kStepUp);
+                                yard.edges += goesOn ? 1 : 0;
+                                yard.drops += !goesOn && has(place, kNoSurface, -kStepUp) ? 1 : 0;
+                            }
+                        });
+                    }
+                }
+                return yards;
+            }
+
+            void MarkChosen()
+            {
+                for (std::size_t face = 0; face < traits_.size(); ++face)
+                {
+                    traits_[face] = static_cast<std::uint8_t>((traits_[face] & ~kChosen) |
+                                                              (ground_.faces[face] != 0 ? kChosen : 0));
+                }
+            }
+
+            // Calls use(pixel) for the four pixels beside one.
+            template <typename Use>
+            static void ForEachBeside(const Layers& layers, std::size_t pixel, Use&& use)
+            {
+                const auto width = static_cast<std::size_t>(layers.Place().Width());
+                const std::size_t column = pixel % width;
+                if (column > 0)
+                {
+                    use(pixel - 1);
+                }
+                if (column + 1 < width)
+                {
+                    use(pixel + 1);
+                }
+                if (pixel >= width)
+                {
+                    use(pixel - width);
+                }
+                if (pixel + width < layers.PixelCount())
+                {
+                    use(pixel + width);
+                }
+            }
+
+            // Whether a surface at almost the same height lies beside a pixel, among those for which suits(pixel, number) is
+            // true.
+            template <typename Suits>
+            static bool HasBeside(const Layers& layers, std::size_t pixel, float z, float step, Suits&& suits)
+            {
+                bool result = false;
+                ForEachBeside(layers, pixel, [&](std::size_t place)
+                {
+                    for (std::uint32_t i = layers.First(place); i < layers.First(place + 1); ++i)
+                    {
+                        result |= std::fabs(layers.Entries()[i].z - z) <= step && suits(place, i);
+                    }
+                });
+                return result;
+            }
+
             // What is known about a square meter of the map before all is put together, in place of Ground::land.
             enum Flag : std::uint8_t
             {
@@ -790,13 +1115,10 @@ namespace parallax::sa::baker
                 kRaisedWater = 4, // a lake or a pool above the sea
             };
 
-            // Step 3: pictures of the land from above, without the bridges that pass over it.
+            // Step 4: pictures of the land from above, without the bridges that pass over it.
             void MakePictures()
             {
-                for (std::size_t face = 0; face < traits_.size(); ++face)
-                {
-                    traits_[face] |= ground_.faces[face] != 0 ? kChosen : 0;
-                }
+                MarkChosen();
                 std::vector<Cover> covers(world_.textures.size());
                 std::ranges::transform(world_.textures, covers.begin(), CoverOf);
                 ground_.heights = HeightMap(kMapSide, kMapSide);
@@ -814,8 +1136,9 @@ namespace parallax::sa::baker
                 {
                     const Window window = core.Grown(kMargin, kMapSide);
                     const Layers layers(world_, index_, window, traits_, kChosen);
+                    const Layers ceilings(world_, index_, window, traits_, kCeiling);
                     const Grid<float> water = water_.Draw(window);
-                    const Mask bridges = FindBridgesOverWater(layers, water);
+                    const Mask bridges = FindBridgesOverWater(layers, ceilings, water);
 
                     Result& result = results[tile];
                     result.faces = layers.Faces();
@@ -832,14 +1155,15 @@ namespace parallax::sa::baker
                         float lowest = std::numeric_limits<float>::max();
                         for (const Layers::Entry& entry : here)
                         {
-                            lowest = std::min(lowest, entry.z);
+                            lowest = IsUnderQuay(layers, ceilings, pixel, entry) ? lowest : std::min(lowest, entry.z);
                         }
                         std::uint32_t face = 0;
                         float& top = tops.Data()[pixel];
                         for (const Layers::Entry& entry : here)
                         {
-                            const bool isDeck = (traits_[result.faces[entry.face]] & kNatural) == 0 &&
-                                                (entry.z > lowest + kAbove || bridges.Data()[pixel] != 0);
+                            const std::uint8_t traits = traits_[result.faces[entry.face]];
+                            const bool isHigh = entry.z > lowest + kAbove && (traits & kTerrace) == 0;
+                            const bool isDeck = (traits & kNatural) == 0 && (isHigh || bridges.Data()[pixel] != 0);
                             if (isInside)
                             {
                                 ++result.raised[entry.face].all;
@@ -867,7 +1191,8 @@ namespace parallax::sa::baker
                         ground_.heights.At(x, y) = PackHeight(isKnown ? top : level == kNoWater ? 0.0f : level);
                         ground_.land.At(x, y) = static_cast<std::uint8_t>((isLand ? kLand : 0) | (isKnown ? kKnown : 0) |
                                                                           (level > 0.05f ? kRaisedWater : 0));
-                        const bool isVisible = isKnown && top >= level - 0.3f;
+                        const bool isBelowQuay = decks.Data()[pixel] != kNoSurface && (traits_[face] & kSeabed) != 0;
+                        const bool isVisible = isKnown && top >= level - 0.3f && !isBelowQuay;
                         ground_.cover.At(x, y) =
                             static_cast<std::uint8_t>(isVisible ? covers[world_.textureOf[face]] : Cover::Unknown);
                     }
@@ -912,14 +1237,32 @@ namespace parallax::sa::baker
                 }
             }
 
+            // The bottom of the sea goes on below the quays, but nobody sees it there: a quay has no lower side.
+            bool IsUnderQuay(const Layers& layers, const Layers& ceilings, std::size_t pixel, const Layers::Entry& entry) const
+            {
+                const auto isSeabed = [&](const Layers::Entry& other)
+                { return (traits_[layers.Faces()[other.face]] & kSeabed) != 0; };
+                if (!isSeabed(entry))
+                {
+                    return false;
+                }
+                float quay = std::numeric_limits<float>::max();
+                for (const Layers::Entry& other : layers.At(pixel))
+                {
+                    quay = other.z > entry.z && !isSeabed(other) ? std::min(quay, other.z) : quay;
+                }
+                return quay != std::numeric_limits<float>::max() &&
+                       std::ranges::none_of(ceilings.At(pixel), [&](const Layers::Entry& ceiling)
+                { return ceiling.z > entry.z && ceiling.z < quay - 0.1f; });
+            }
+
             // A bridge or a pier is no land, although there is no ground below it: one can see its lower side.
-            Mask FindBridgesOverWater(const Layers& layers, const Grid<float>& water) const
+            Mask FindBridgesOverWater(const Layers& layers, const Layers& ceilings, const Grid<float>& water) const
             {
                 constexpr float kDeepest = 14.0f;
                 constexpr std::uint32_t kLeast = 40; // square meters
                 constexpr int kGap = 3;
                 const Window& window = layers.Place();
-                const Layers ceilings(world_, index_, window, traits_, kCeiling);
                 Mask above(window.Width(), window.Height());
                 Mask covered(window.Width(), window.Height());
                 for (std::size_t pixel = 0; pixel < layers.PixelCount(); ++pixel)
@@ -983,7 +1326,7 @@ namespace parallax::sa::baker
                 }
             }
 
-            // Step 4: small holes in the land are no water, and neither are cliffs too steep to be seen from above.
+            // Step 5: small holes in the land are no water, and neither are cliffs too steep to be seen from above.
             void FindLand()
             {
                 const Grid<std::uint8_t>& flags = ground_.land;
@@ -1073,7 +1416,7 @@ namespace parallax::sa::baker
                 return height < 1e8f ? height : std::numeric_limits<float>::max();
             }
 
-            // Step 5: land without a surface of its own, such as the places below houses, has the height of the land
+            // Step 6: land without a surface of its own, such as the places below houses, has the height of the land
             // beside it.
             void FillGaps()
             {

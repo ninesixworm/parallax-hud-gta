@@ -23,11 +23,20 @@ namespace parallax::sa::baker
 {
     enum class RoadKind : std::uint8_t
     {
+        // For people on foot, through a park or over a hill:
+        Path, // of earth
+        Walk, // of stone
+        // For cars:
         Dirt,
         Road,
         Highway,
         Rail,
     };
+
+    constexpr bool IsForPeople(RoadKind kind)
+    {
+        return kind == RoadKind::Path || kind == RoadKind::Walk;
+    }
 
     struct RoadLine
     {

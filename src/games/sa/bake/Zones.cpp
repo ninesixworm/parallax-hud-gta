@@ -153,6 +153,7 @@ namespace parallax::sa::baker
                 const Grid<std::uint8_t> part = Crop(before, window);
                 const Grid<float> streets = EnlargedIn(town, kCoarse, window);
                 Grid<std::uint8_t> result = part;
+                Mask pavement(part.Width(), part.Height()); // with the lots, so a narrow lot becomes pavement
                 std::array<bool, 256> isPresent{};
                 for (std::size_t i = 0; i < part.Size(); ++i)
                 {
@@ -161,7 +162,8 @@ namespace parallax::sa::baker
                 for (std::uint8_t label = 0; label < kZoneCount; ++label)
                 {
                     const Zone zone = static_cast<Zone>(label);
-                    if (!isPresent[label] || zone == Zone::Yard)
+                    const bool isHere = isPresent[label] || (zone == Zone::City && isPresent[Label(Zone::Lot)]);
+                    if (!isHere || zone == Zone::Yard)
                     {
                         continue;
                     }
@@ -171,15 +173,16 @@ namespace parallax::sa::baker
                     Mask wide(part.Width(), part.Height());
                     for (std::size_t i = 0; i < part.Size(); ++i)
                     {
+                        const bool isLot = zone == Zone::City && part.Data()[i] == Label(Zone::Lot);
                         mask.Data()[i] = part.Data()[i] == label;
-                        wide.Data()[i] = part.Data()[i] == label || (!isNatural && part.Data()[i] == kNone);
+                        wide.Data()[i] = part.Data()[i] == label || isLot || (!isNatural && part.Data()[i] == kNone);
                     }
                     const float inWild = zone == Zone::Sand                                              ? 3.2f
                                          : zone == Zone::RedRock                                         ? 3.7f
                                          : zone == Zone::City || zone == Zone::Lot || zone == Zone::Field ? 4.2f
                                          : zone == Zone::Rock                                            ? 5.2f
                                                                                                          : 6.2f;
-                    Mask inStreets = zone == Zone::Lot ? bake::Opened(mask, 6.2f) : bake::Opened(wide, isNatural ? 3.2f : 2.2f);
+                    Mask inStreets = zone == Zone::Lot ? bake::Opened(mask, 6.2f) : bake::Opened(wide, isNatural ? 2.6f : 2.2f);
                     const Mask elsewhere = bake::Opened(wide, inWild);
                     for (std::size_t i = 0; i < part.Size(); ++i)
                     {
@@ -190,19 +193,29 @@ namespace parallax::sa::baker
                     {
                         if (mask.Data()[i] != 0 && inStreets.Data()[i] == 0)
                         {
-                            result.Data()[i] = kNone;
+                            const bool isPavement = zone == Zone::Lot && pavement.Data()[i] != 0;
+                            result.Data()[i] = isPavement ? Label(Zone::City) : kNone;
                         }
+                    }
+                    if (zone == Zone::City)
+                    {
+                        pavement = std::move(inStreets);
                     }
                 }
                 Paste(result, window, core, labels);
             });
         }
 
-        // How steep the land is, in meters per meter, without its small steps.
-        Grid<float> SlopeIn(const Ground& ground, const Window& window)
+        // How steep the natural ground is, in meters per meter, without its small steps. A lawn above a wall is not steep, so
+        // what people made does not count.
+        Grid<float> SlopeIn(const Ground& ground, const Grid<std::uint8_t>& labels, const Window& window)
         {
             constexpr int kHalf = 2;
-            Grid<float> heights = bake::Shrink(Crop(ground.heights, window), kHalf);
+            HeightMap natural = Crop(ground.heights, window);
+            Mask known = Crop(labels, window);
+            std::transform(known.Data(), known.Data() + known.Size(), known.Data(), IsNatural);
+            bake::SpreadValues(natural, known);
+            Grid<float> heights = bake::Shrink(natural, kHalf);
             bake::Blur(heights, 1.4f);
             Grid<float> slopes(heights.Width(), heights.Height());
             for (int y = 0; y < slopes.Height(); ++y)
@@ -227,7 +240,10 @@ namespace parallax::sa::baker
                     const Workers& workers)
                 : ground_(ground), workers_(workers), cover_(ground.cover)
             {
-                CoverWithRocks(world, parts);
+                std::vector<Cover> covers(world.textures.size());
+                std::ranges::transform(world.textures, covers.begin(), CoverOf);
+                CoverHalls(world, covers);
+                CoverWithRocks(world, parts, covers);
                 MarkRoads(roads);
             }
 
@@ -257,12 +273,49 @@ namespace parallax::sa::baker
                 return cover == Cover::Tarmac || cover == Cover::Rail || cover == Cover::Paved;
             }
 
+            // The ground of a hall below a street is not to be seen, and its faces are gone. What counts is the street.
+            void CoverHalls(const World& world, const std::vector<Cover>& covers)
+            {
+                constexpr float kSame = 1.0f; // the game has two layers in some places, and only one of them is visible
+                const FaceIndex faces(world, kTile, [&](std::uint32_t face) { return ground_.faces[face] != 0; });
+                ForEachTile(workers_, kTile, [&](const Window& window)
+                {
+                    Grid<float> above(window.Width(), window.Height(), 1e9f);
+                    Grid<std::uint8_t> result(window.Width(), window.Height());
+                    faces.ForEachIn(window, [&](std::uint32_t face)
+                    {
+                        const auto [a, b, c] = world.At(face);
+                        const auto cover = static_cast<std::uint8_t>(covers[world.textureOf[face]]);
+                        bake::ForEachPixel(a, b, c, 1.0f, window, [&](int x, int y, float z)
+                        {
+                            const float height = z - ground_.HeightAt(x, y);
+                            float& lowest = above.At(x - window.left, y - window.bottom);
+                            if (height > -kSame && height < lowest)
+                            {
+                                lowest = height;
+                                result.At(x - window.left, y - window.bottom) = cover;
+                            }
+                        });
+                    });
+                    for (int y = window.bottom; y < window.top; ++y)
+                    {
+                        for (int x = window.left; x < window.right; ++x)
+                        {
+                            const bool isHidden = above.At(x - window.left, y - window.bottom) > kSame;
+                            std::uint8_t& cover = cover_.At(x, y);
+                            if (isHidden && static_cast<Cover>(cover) != Cover::Unknown)
+                            {
+                                cover = result.At(x - window.left, y - window.bottom);
+                            }
+                        }
+                    }
+                });
+            }
+
             // A rock hides the ground under it, and with it the road in a tunnel. The concrete lining of a cave looks
             // like the rock.
-            void CoverWithRocks(const World& world, const Parts& parts)
+            void CoverWithRocks(const World& world, const Parts& parts, const std::vector<Cover>& covers)
             {
-                std::vector<Cover> covers(world.textures.size());
-                std::ranges::transform(world.textures, covers.begin(), CoverOf);
                 const FaceIndex rocks(world, kTile, [&](std::uint32_t face) { return parts.kinds[face] == Kind::Rock; });
                 ForEachTile(workers_, kTile, [&](const Window& window)
                 {
@@ -440,14 +493,16 @@ namespace parallax::sa::baker
                 constexpr int kMargin = 24;
                 constexpr float kSteep = 1.02f;
                 constexpr float kGentle = 0.22f;
+                constexpr float kSomeRed = 0.02f; // the share of the red rocks around a place
                 const Grid<float> red = ShareOf(workers_, kCoarse, 8.0f,
                                                 [&](int x, int y) { return labels.At(x, y) == baker::Label(Zone::RedRock); });
                 const Grid<float> gray = ShareOf(workers_, kCoarse, 8.0f,
                                                  [&](int x, int y) { return labels.At(x, y) == baker::Label(Zone::Rock); });
+                const Grid<std::uint8_t> before = labels;
                 ForEachTile(workers_, kTile, [&](const Window& core)
                 {
                     const Window window = core.Grown(kMargin, kMapSide);
-                    const Grid<float> slopes = SlopeIn(ground_, window);
+                    const Grid<float> slopes = SlopeIn(ground_, before, window);
                     const Grid<float> crowns = EnlargedIn(trees, kMedium, core);
                     const Grid<float> streets = EnlargedIn(town, kCoarse, core);
                     const Grid<float> redHere = EnlargedIn(red, kCoarse, core);
@@ -462,9 +517,10 @@ namespace parallax::sa::baker
                             std::uint8_t& label = labels.At(x, y);
                             Zone zone = static_cast<Zone>(label);
                             if (IsNatural(label) && slope > kSteep && zone != Zone::Rock && zone != Zone::RedRock &&
-                        zone != Zone::Sand)
+                                zone != Zone::Sand)
                             {
-                                zone = redHere.At(cx, cy) > grayHere.At(cx, cy) ? Zone::RedRock : Zone::Rock;
+                                const bool isRed = redHere.At(cx, cy) > std::max(grayHere.At(cx, cy), kSomeRed);
+                                zone = isRed ? Zone::RedRock : Zone::Rock;
                             }
                             else if ((zone == Zone::Rock || zone == Zone::RedRock) && slope < kGentle)
                             {

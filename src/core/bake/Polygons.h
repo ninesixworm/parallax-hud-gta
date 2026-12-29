@@ -98,17 +98,12 @@ namespace parallax::bake
         bool Contains(float x, float y) const;
         Vec3 PlaceInside() const; // some place that belongs to a piece
 
-        // Triangles that cover the area. Three corners for each; the heights are 0. Every corner of the outline is a
-        // corner of some triangle.
+        // Triangles that cover the area. Three corners for each; the heights are 0. A corner in the middle of a straight
+        // edge may be missing.
         std::vector<Vec3> Triangles() const;
 
         // Its edges: outlines are counterclockwise, holes clockwise. In millimeters.
         const Clipper2Lib::Paths64& Paths() const
-        {
-            return paths_;
-        }
-
-        Clipper2Lib::Paths64& Paths()
         {
             return paths_;
         }

@@ -110,8 +110,17 @@ namespace parallax::test
 
     // --- Roads (nodes*.dat) ---
 
-    // Roads through all nodes, each one linked with the next. All of them have to lie in the square with this number.
-    Data MakeRoads(std::uint16_t square, const std::vector<Vec3>& nodes, int lanesForth, int lanesBack);
+    // In each way every node is linked with the next.
+    struct Ways
+    {
+        std::vector<std::vector<Vec3>> roads;
+        std::vector<std::vector<Vec3>> footpaths = {};
+        int lanesForth = 1; // of all roads
+        int lanesBack = 1;
+    };
+
+    // All nodes have to lie in the square with this number.
+    Data MakeRoads(std::uint16_t square, const Ways& ways);
 
     // The number of the square of the game's path files that a place lies in.
     std::uint16_t SquareOf(const Vec3& place);

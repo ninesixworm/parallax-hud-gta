@@ -9,6 +9,7 @@
 #include "core/render/Canvas.h"
 #include "core/render/Color.h"
 #include "games/sa/Fonts.h"
+#include "games/sa/map/BugReport.h"
 
 namespace parallax::sa::map_tools
 {
@@ -20,7 +21,6 @@ namespace parallax::sa::map_tools
         struct State
         {
             bool panel = false;
-            int marks = 0;
             // Sums since the last line in the log.
             int frames = 0;
             FrameTimes seconds;
@@ -55,7 +55,7 @@ namespace parallax::sa::map_tools
         StartCounting();
     }
 
-    void HandleInput(const map::View& view)
+    void HandleInput()
     {
         if (input::Pressed(VK_F11))
         {
@@ -63,9 +63,7 @@ namespace parallax::sa::map_tools
         }
         if (input::Pressed('M'))
         {
-            ++gState.marks;
-            log::Info("Map mark {}: place {:.1f} {:.1f}, distance {:.1f}, turn {:.4f}, tilt {:.1f}", gState.marks, view.x,
-                      view.y, view.distance, view.turn, view.tilt * kDegrees);
+            bug_report::Open();
         }
     }
 
@@ -137,8 +135,8 @@ namespace parallax::sa::map_tools
                                        renderer.GpuMilliseconds(), renderer.LastStats().triangles / 1000),
                            {fonts::Text(), 22.0f, kWhite, 0.0f});
         painter.DrawString({panel.left + 20.0f, panel.top + 52.0f},
-                           std::format("place {:.0f}, {:.0f}   distance {:.0f} m   tilt {:.0f}   marks {}", view.x, view.y,
-                                       view.distance, view.tilt * kDegrees, gState.marks),
+                           std::format("place {:.0f}, {:.0f}   distance {:.0f} m   tilt {:.0f}", view.x, view.y,
+                                       view.distance, view.tilt * kDegrees),
                            {fonts::Text(), 22.0f, kWhite, 0.0f});
     }
 }

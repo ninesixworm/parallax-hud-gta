@@ -29,6 +29,7 @@
 #include "games/sa/Localization.h"
 #include "games/sa/ModSettings.h"
 #include "games/sa/Widgets.h"
+#include "games/sa/map/BugReport.h"
 #include "games/sa/map/GameInfo.h"
 #include "games/sa/map/MapBaking.h"
 #include "games/sa/map/MapControls.h"
@@ -440,6 +441,9 @@ namespace parallax::sa::map_screen
             return;
         }
         state.open = false;
+#if defined(DEBUG)
+        bug_report::Cancel();
+#endif
         RestoreFrameLimiter(state);
         LogClosed(state);
         // Keep render targets and scene resources warm until device loss or shutdown.
@@ -448,6 +452,15 @@ namespace parallax::sa::map_screen
     bool IsOpen()
     {
         return Current().open;
+    }
+
+    bool TakesAllKeys()
+    {
+#if defined(DEBUG)
+        return Current().open && bug_report::IsOpen();
+#else
+        return false;
+#endif
     }
 
     bool GoBack()
@@ -463,10 +476,15 @@ namespace parallax::sa::map_screen
         {
             return;
         }
-        HandleControls(state);
 #if defined(DEBUG)
-        map_tools::HandleInput(state.motion.Current());
+        if (bug_report::IsOpen())
+        {
+            bug_report::HandleInput();
+            return;
+        }
+        map_tools::HandleInput();
 #endif
+        HandleControls(state);
     }
 
     void Draw()
@@ -534,7 +552,13 @@ namespace parallax::sa::map_screen
         {
             cursor = WaypointCenter(*waypoint);
         }
-        const std::vector<Prompt> prompts = Prompts(state);
+        std::vector<Prompt> prompts = Prompts(state);
+#if defined(DEBUG)
+        if (bug_report::IsWriting())
+        {
+            prompts.clear();
+        }
+#endif
         const View view{
             .time = game_info::Time(),
             .money = game_info::Money(),
@@ -573,6 +597,13 @@ namespace parallax::sa::map_screen
                                .scene = SecondsBetween(now, sceneDrawn),
                                .contents = SecondsBetween(sceneDrawn, Clock::now())});
         map_tools::DrawPanel(painter, state.motion.Current(), state.renderer);
+        const render::Vec2 pointer{(ring.x * 0.5f + 0.5f) * canvas.Width(), (0.5f - ring.y * 0.5f) * canvas.Height()};
+        bug_report::Draw(painter, {.place = place,
+                                   .cursor = pointer,
+                                   .view = state.motion.Current(),
+                                   .flat = state.motion.IsFlat(),
+                                   .district = state.districts.NameAt(place.x, place.y),
+                                   .mark = pointed ? pointed->blip->name : std::string()});
 #endif
     }
 }

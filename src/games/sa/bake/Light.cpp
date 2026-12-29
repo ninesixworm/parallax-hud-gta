@@ -581,7 +581,7 @@ namespace parallax::sa::baker
         const FaceIndex houses(world, 128, [&](std::uint32_t face)
         {
             const Kind kind = parts.kinds[face];
-            if (plates[face] || (kind != Kind::House && kind != Kind::Concrete))
+            if (plates[face] || parts.IsDetail(face) || (kind != Kind::House && kind != Kind::Concrete))
             {
                 return false;
             }

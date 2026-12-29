@@ -184,6 +184,7 @@ TEST_CASE("a scene file has everything that went into it")
     extras.light = Grid<std::uint8_t>(8, 8, 128);
     extras.bars.patterns.emplace_back(4, 4, std::uint8_t{255});
     extras.bars.sheets.push_back({{{{0, 0, 0}, {1, 0, 0}, {0, 0, 1}}}, {1, 2, 3}, {}, 0});
+    extras.bars.sheets.push_back({{{{2, 0, 0}, {3, 0, 0}, {2, 0, 1}}}, {4, 5, 6}, {}, 0, true});
     extras.surfaceCell = 8.0f;
     extras.surface = Grid<float>(2, 2, 3.0f);
     extras.roads = {{{0, 0, 0}, {10, 0, 0}}, {{0, 1, 0, 2, map::kForth, 10.0f}}, {{0, 0, 0}, {10, 0, 0}}};
@@ -211,9 +212,12 @@ TEST_CASE("a scene file has everything that went into it")
         }
     }
     REQUIRE(read.patterns.size() == 1);
-    REQUIRE(read.bars.size() == 1);
+    REQUIRE(read.bars.size() == 2);
+    CHECK(read.bars[0].header.isNearby == 0);
     CHECK(read.bars[0].vertices.size() == 3);
     CHECK(read.bars[0].vertices[1].color == 2);
+    CHECK(read.bars[1].header.isNearby == 1);
+    CHECK(read.bars[1].vertices[1].color == 5);
     CHECK(read.surface.At(1, 1) * map::kSurfaceStep == 3.0f);
     CHECK(read.surfaceCell == 8.0f);
     REQUIRE(read.roads.size() == 1);

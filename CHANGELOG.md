@@ -2,6 +2,40 @@
 
 Every released version of ParallaxHUD. Version numbers follow [Semantic Versioning](https://semver.org/).
 
+## 0.2.1
+
+The 3D map, repaired. Roads, walls, yards and the coast are now much closer to what one sees in the game.
+
+### Installation
+
+You need GTA San Andreas **1.0 US**. With any other version the mod stays off and says so in `ParallaxHUD.log`.
+
+- **With [Mod Loader](https://github.com/thelink2012/modloader):** unpack the archive into the game folder.
+- **With an ASI loader only:** copy the contents of `modloader/ParallaxHUD` from the archive into the game's `scripts` folder.
+
+**To update,** unpack the archive over the old version. Your keys are kept. After an update from 0.2.0 the mod makes the map again by itself, once and in the background: it took 35 seconds on a laptop with eight threads. The new map needs 136 MB on the disk instead of 112.
+
+### Added
+
+- **Walls, fences, railings and posts**, seen from nearby. From above the map stays as calm as before.
+- **Dirt roads, paths in parks** and about 70 streets that were missing, among them the winding street of San Fierro.
+- **Tunnels** have dark openings, and roads lead up to them.
+
+### Fixed
+
+- Streets in parks, on golf courses and airports that the game doesn't have, and roads that led through houses.
+- Roads that ended under bridges, and cracks at junctions on slopes.
+- Missing roofs, and missing posts under canopies and cranes.
+- Missing walls of canals and highways.
+- Gaps between the coast and the quays.
+- Wrong colors of yards, lawns and the banks of canals.
+
+### Known issues
+
+- Two players report that the 3D map doesn't work together with Proper Shaders. If you use both, please [open an issue](https://github.com/anc1eeent/parallax-hud-gta/issues/new/choose) and attach `ParallaxHUD.log` and `ProperShaders.log`.
+- Small flaws are left on the map, such as sharp edges on some rocks.
+- The [known issues of 0.2.0](https://github.com/anc1eeent/parallax-hud-gta/releases/tag/v0.2.0) are still open.
+
 ## 0.2.0
 
 The map of San Andreas in 3D, in the style of GTA 6: flat from above, and tilting into streets and towers as you zoom in. The mod makes it on your PC, from your own copy of the game.

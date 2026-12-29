@@ -50,11 +50,11 @@ namespace parallax::bake
             }
         };
 
-        void WriteBarTile(std::ostream& file, const std::vector<const BarSheet*>& sheets)
+        void WriteBarTile(std::ostream& file, const std::vector<const BarSheet*>& sheets, bool isNearby)
         {
             constexpr std::size_t kMost = 0xFFFF / 3; // sheets in one part, so 16-bit indices are enough
             constexpr float kFar = 1e9f;
-            map::BarHeader header{{kFar, kFar, kFar}, {-kFar, -kFar, -kFar}, 0, 0, 0};
+            map::BarHeader header{{kFar, kFar, kFar}, {-kFar, -kFar, -kFar}, 0, 0, 0, isNearby ? 1u : 0u};
             std::vector<map::BarPart> parts;
             std::vector<map::BarVertex> vertices;
             std::vector<std::uint16_t> indices;
@@ -107,20 +107,22 @@ namespace parallax::bake
                 WritePicture(file, pattern);
             }
 
-            constexpr float kTile = 768.0f;     // meters
+            constexpr float kTile = 768.0f; // meters
+            constexpr float kNearbyTile = 384.0f;
             constexpr float kStart = -12288.0f; // far outside of the map
-            std::map<std::pair<int, int>, std::vector<const BarSheet*>> tiles;
+            std::map<std::tuple<bool, int, int>, std::vector<const BarSheet*>> tiles;
             for (const BarSheet& sheet : bars.sheets)
             {
                 const Vec3 middle = (sheet.corners[0] + sheet.corners[1] + sheet.corners[2]) * (1.0f / 3.0f);
-                const auto tile = [](float value) { return static_cast<int>(std::floor((value - kStart) / kTile)); };
-                tiles[{tile(middle.y), tile(middle.x)}].push_back(&sheet);
+                const float side = sheet.isNearby ? kNearbyTile : kTile;
+                const auto tile = [side](float value) { return static_cast<int>(std::floor((value - kStart) / side)); };
+                tiles[{sheet.isNearby, tile(middle.y), tile(middle.x)}].push_back(&sheet);
             }
             WriteOne(file, static_cast<std::uint32_t>(tiles.size()));
             for (auto& [place, sheets] : tiles)
             {
                 std::ranges::stable_sort(sheets, {}, [](const BarSheet* sheet) { return sheet->pattern; });
-                WriteBarTile(file, sheets);
+                WriteBarTile(file, sheets, std::get<0>(place));
             }
         }
 

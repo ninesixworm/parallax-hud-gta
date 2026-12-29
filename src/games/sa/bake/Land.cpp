@@ -388,6 +388,11 @@ namespace parallax::sa::baker
             std::vector<ColoredShape> cliffs;
         };
 
+        bool IsTown(Zone zone)
+        {
+            return zone == Zone::City || zone == Zone::Lot || zone == Zone::Yard;
+        }
+
         std::uint32_t ColorOf(const ZonedMesh& zoned, std::size_t triangle)
         {
             return PackColor(palette::kZones[zoned.zones[zoned.mesh.indices[3 * triangle]]]);
@@ -398,17 +403,24 @@ namespace parallax::sa::baker
         Colored AddColors(const LandPiece& piece)
         {
             Colored result;
-            constexpr float kSteep = 0.60f; // how much a face looks up
+            // How much a face looks up. The slopes of canals and ramps are plates with edges, while hills are round.
+            constexpr float kSteep = 0.60f;
+            constexpr float kSteepTown = 0.90f;
             const auto& [mesh, zones] = piece.land;
             std::vector<Vec3> across(mesh.TriangleCount());
             std::vector<Vec3> sums(mesh.corners.size());
+            const auto isSteep = [&](std::size_t triangle)
+            {
+                const bool isTown = IsTown(static_cast<Zone>(zones[mesh.indices[3 * triangle]]));
+                return across[triangle].z < (isTown ? kSteepTown : kSteep);
+            };
             for (std::size_t i = 0; i < across.size(); ++i)
             {
                 const auto [a, b, c] = mesh.At(i);
                 Vec3 normal = Cross(b - a, c - a);
                 normal = normal * ((normal.z < 0.0f ? -1.0f : 1.0f) / (Length(normal) + 1e-9f));
                 across[i] = normal;
-                if (normal.z < kSteep)
+                if (isSteep(i))
                 {
                     for (std::size_t j = 3 * i; j < 3 * i + 3; ++j)
                     {
@@ -420,7 +432,7 @@ namespace parallax::sa::baker
             {
                 const Color color = palette::kZones[zones[mesh.indices[3 * i]]];
                 ColoredShape shape{mesh.At(i), {}};
-                if (across[i].z >= kSteep)
+                if (!isSteep(i))
                 {
                     shape.colors.fill(ColorOf(piece.land, i));
                     result.ground.push_back(shape);
@@ -591,6 +603,7 @@ namespace parallax::sa::baker
                             }
                             zone = cutter.ZoneAt(MiddleOf(piece));
                         }
+                        zone = ZoneOnSlope(face, zone);
                         coast_.Raise(piece);
                         if (AreaOf(piece) < kLine)
                         {
@@ -622,6 +635,46 @@ namespace parallax::sa::baker
                     locked.push_back(!IsInside(corner) || std::ranges::binary_search(shared, bake::PlaceKey(corner)));
                 }
                 return result;
+            }
+
+            // The zones know the land from above, where a steep bank is only a line. In a town it is still made of rock or
+            // grass, and a wall in the countryside of concrete.
+            std::uint8_t ZoneOnSlope(std::uint32_t face, std::uint8_t zone) const
+            {
+                constexpr float kSteep = 0.60f;
+                constexpr float kLow = 1.2f; // the edge of a lawn stays green
+                const Triangle triangle = world_.At(face);
+                const Vec3 across = triangle.Across();
+                const auto [bottom, top] = std::minmax({triangle.a.z, triangle.b.z, triangle.c.z});
+                if (std::fabs(across.z) > kSteep * Length(across) || top - bottom < kLow)
+                {
+                    return zone;
+                }
+                constexpr float kTown = 0.45f;
+                const Vec3 middle = triangle.Middle();
+                const bool isTown = IsTown(static_cast<Zone>(zone));
+                const WorldTexture& texture = world_.TextureAt(face);
+                if (!IsNatural(texture.surface))
+                {
+                    return isTown ? zone : static_cast<std::uint8_t>(Zone::City);
+                }
+                if (!isTown && zones_.TownAt(middle.x, middle.y) <= kTown)
+                {
+                    return zone;
+                }
+                switch (CoverOf(texture))
+                {
+                case Cover::Green:
+                    return static_cast<std::uint8_t>(Zone::Green);
+                case Cover::Dry:
+                    return static_cast<std::uint8_t>(Zone::Dry);
+                case Cover::Sand:
+                    return static_cast<std::uint8_t>(Zone::Sand);
+                case Cover::RedRock:
+                    return static_cast<std::uint8_t>(Zone::RedRock);
+                default:
+                    return static_cast<std::uint8_t>(Zone::Rock);
+                }
             }
 
             // Leaves the simplified triangles in the mesh too, so it can be simplified further. Its corners stay the same.
@@ -776,12 +829,22 @@ namespace parallax::sa::baker
                     const float lowest = skin.lowest.At(toSquare(corner.x, core_.left), toSquare(corner.y, core_.bottom));
                     // Behind the coast there is no sea that could shine through, but some fields lie lower than the sea, and
                     // the skin must not come out on top of them.
-                    if (lowest > -0.5f && coast_.IsShore(corner))
+                    if (lowest > -0.5f && IsNearShore(corner, skin.step))
                     {
-                        corner.z = std::max(std::min(lowest - 0.25f, std::max(corner.z, 0.1f)), kSeaLevel);
+                        corner.z = std::max(std::min(lowest - 0.25f, 0.1f), kSeaLevel);
                     }
                 }
                 return result;
+            }
+
+            // The smooth coast lies a little before the walls of a quay. Between a high corner behind such a wall and a low one
+            // at the coast the skin would come out of the wall, so the corners behind it are low as well.
+            bool IsNearShore(const Vec3& corner, int step) const
+            {
+                const auto reach = static_cast<float>(step);
+                return std::ranges::any_of(std::array<Vec3, 5>{{{0.0f, 0.0f, 0.0f}, {reach, 0.0f, 0.0f}, {-reach, 0.0f, 0.0f},
+                                                                {0.0f, reach, 0.0f}, {0.0f, -reach, 0.0f}}},
+                                           [&](const Vec3& way) { return coast_.IsShore(corner + way); });
             }
 
             // Large plates under the ground, for the view of the whole state.

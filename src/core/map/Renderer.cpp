@@ -65,6 +65,15 @@ namespace parallax::map
             device->SetTransform(D3DTS_PROJECTION, &projection);
         }
 
+        // Small things stand beside roads, which count as nearer than they are. So small things have to do the same, or the
+        // road behind a garden wall would cover its foot.
+        constexpr float kDetailShift = 1.4f;
+
+        DWORD OpacityFactor(float opacity)
+        {
+            return D3DCOLOR_ARGB(static_cast<int>(opacity * 255.0f), 0, 0, 0);
+        }
+
         // The light and the cover lie over the map from above: placed by the world position instead of coordinates in
         // the vertices. Direct3D gives the position as the camera sees it, so the matrix undoes the view first.
         void PlaceFromAbove(IDirect3DDevice9* device, const Camera& camera, DWORD stage, float side)
@@ -123,7 +132,7 @@ namespace parallax::map
 
             const bool transparent = pass.opacity < 1.0f || pass.layer == Layer::Tunnels;
             device->SetRenderState(D3DRS_ALPHABLENDENABLE, transparent);
-            device->SetRenderState(D3DRS_TEXTUREFACTOR, D3DCOLOR_ARGB(static_cast<int>(pass.opacity * 255.0f), 0, 0, 0));
+            device->SetRenderState(D3DRS_TEXTUREFACTOR, OpacityFactor(pass.opacity));
             device->SetRenderState(D3DRS_ZWRITEENABLE, pass.depth == Depth::Write);
 
             device->SetRenderState(D3DRS_STENCILENABLE, pass.area != Area::Everywhere);
@@ -181,13 +190,13 @@ namespace parallax::map
         }
 
         // The sheets of bars take their holes from a picture. Far away the bars of its smaller levels melt into an
-        // even haze, so they never flicker.
+        // even haze, so they never flicker. `nearby` is the opacity of fences.
         void DrawBars(IDirect3DDevice9* device, const Scene& scene, const std::vector<bool>& buried, const Camera& camera,
-                      Renderer::Stats& stats)
+                      float nearby, Renderer::Stats& stats)
         {
             device->SetFVF(kBarFormat);
             device->SetTextureStageState(0, D3DTSS_COLOROP, D3DTOP_SELECTARG1);
-            device->SetTextureStageState(0, D3DTSS_ALPHAOP, D3DTOP_SELECTARG1);
+            device->SetTextureStageState(0, D3DTSS_ALPHAOP, D3DTOP_MODULATE); // with the opacity of the layer
             device->SetTextureStageState(0, D3DTSS_ALPHAARG1, D3DTA_TEXTURE);
             device->SetTextureStageState(0, D3DTSS_TEXCOORDINDEX, 0);
             device->SetTextureStageState(0, D3DTSS_TEXTURETRANSFORMFLAGS, D3DTTFF_DISABLE);
@@ -196,14 +205,17 @@ namespace parallax::map
             device->SetRenderState(D3DRS_ALPHABLENDENABLE, TRUE);
             device->SetRenderState(D3DRS_ZWRITEENABLE, FALSE);
             device->SetRenderState(D3DRS_STENCILENABLE, FALSE);
-            SetShift(device, camera, 0.4f);
             for (std::size_t i = 0; i < scene.bars.size(); ++i)
             {
                 const BarTile& tile = scene.bars[i];
-                if (buried[i] || !InView(camera, tile.header.low, tile.header.high))
+                const bool isNearby = tile.header.isNearby != 0;
+                const float opacity = isNearby ? nearby : 1.0f;
+                if (buried[i] || opacity <= 0.0f || !InView(camera, tile.header.low, tile.header.high))
                 {
                     continue;
                 }
+                SetShift(device, camera, isNearby ? kDetailShift : 0.4f);
+                device->SetRenderState(D3DRS_TEXTUREFACTOR, OpacityFactor(opacity));
                 device->SetStreamSource(0, tile.vertices.Get(), 0, sizeof(BarVertex));
                 device->SetIndices(tile.indices.Get());
                 for (const BarPart& part : tile.parts)
@@ -823,6 +835,7 @@ namespace parallax::map
         const float stripes = (performance_ && mapResolution_ == 0) ? 0.0f : fadeOut(1600.0f, 2800.0f);
         const float wide = 1.0f - fadeOut(3200.0f, 4000.0f);
         const float narrow = wide < 1.0f ? 1.0f : 0.0f;
+        const float nearby = fadeOut(850.0f, 1350.0f); // garden walls, posts and fences
         // A road behind the edge of a hill or in a cutting shines through the land, as long as no more than
         // this many meters of it are in the way. Its line stays whole from every side.
         constexpr float kHillShift = 16.0f;
@@ -858,6 +871,7 @@ namespace parallax::map
             {.layer = Layer::FarRoads, .detail = Detail::Far, .lit = true, .shift = 1.2f, .opacity = wide},
             {.layer = Layer::FarHighways, .detail = Detail::Far, .lit = true, .shift = 1.5f, .opacity = wide},
             {.layer = Layer::Tunnels, .lit = true, .shift = 1.5f, .opacity = thin, .depth = Depth::Test},
+            {.layer = Layer::Details, .shift = kDetailShift, .opacity = nearby},
         };
         stats_ = {};
         for (const Pass& pass : passes)
@@ -876,7 +890,7 @@ namespace parallax::map
             DrawBackground(device, scene, camera, stats_);
         }
         if (!performance_ || mapResolution_ != 0 || camera.distance < 650.0f)
-            DrawBars(device, scene, buriedBars_, camera, stats_);
+            DrawBars(device, scene, buriedBars_, camera, nearby, stats_);
         SetCover(device, camera, nullptr);
         // Overlay coordinates change only with the selected district, route or gang overlay.
         // Avoid tessellating all of San Andreas on every close-up pan.

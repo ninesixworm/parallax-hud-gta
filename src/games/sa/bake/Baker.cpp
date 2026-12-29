@@ -31,6 +31,7 @@
 #include "games/sa/bake/RoadLines.h"
 #include "games/sa/bake/RoadShapes.h"
 #include "games/sa/bake/Sea.h"
+#include "games/sa/bake/TunnelMouths.h"
 #include "games/sa/bake/Visibility.h"
 #include "games/sa/bake/World.h"
 #include "games/sa/bake/Zones.h"
@@ -40,7 +41,7 @@ namespace parallax::sa::baker
     namespace
     {
         // Goes up whenever the same game files give another map.
-        constexpr std::uint64_t kBakerVersion = 2;
+        constexpr std::uint64_t kBakerVersion = 3;
 
         // Tells the log how long every step took.
         class Steps
@@ -159,17 +160,19 @@ namespace parallax::sa::baker
         Parts parts = FindParts(world, ground, workers);
 
         steps.Begin("what is visible", 0.34f);
-        std::vector<std::uint8_t> visible = FindVisibleFaces(world, parts.kinds, workers);
+        std::vector<std::uint8_t> visible = FindVisibleFaces(world, parts, workers);
 
         steps.Begin("roads", 0.16f);
         bake::SceneBuilder scene;
         bake::SceneExtras extras;
         RoadLines roads;
         RoadShapes roadShapes;
+        std::vector<TunnelMouth> mouths;
         {
             const SurfaceFinder surfaces = MakeGroundFinder(world, parts);
             roads = FindRoadLines(world, ground, parts, visible, surfaces, network, tracks, workers);
             roadShapes = MakeRoadShapes(roads.lines, surfaces, workers);
+            mouths = FindTunnelMouths(world, parts, roads.lines, workers);
             extras.roads = MakeRoadGraph(network, roads.lines);
         }
         extras.bars = MakeBars(world, ground, parts, level, archives, workers, scene);
@@ -178,6 +181,7 @@ namespace parallax::sa::baker
 
         steps.Begin("buildings", 0.05f);
         std::vector<std::uint8_t> plates = FindPlates(world, ground, parts);
+        AddTunnelMouths(mouths, scene);
         AddBuildings(world, ground, parts, plates, level.entrances, workers, scene);
 
         steps.Begin("zones", 0.09f);
@@ -187,11 +191,11 @@ namespace parallax::sa::baker
             archives = {};
             ground.cover = {};
 
-            steps.Begin("the land", 0.10f);
-            LandHeights heights = AddLand(world, ground, parts, plates, water, zones, workers, scene);
-
             steps.Begin("the sea", 0.01f);
             AddSea(ground, water, zones, workers, scene);
+
+            steps.Begin("the land", 0.10f);
+            LandHeights heights = AddLand(world, ground, parts, plates, water, zones, workers, scene);
 
             steps.Begin("the light", 0.08f);
             zones.ForgetLabels();
@@ -199,7 +203,7 @@ namespace parallax::sa::baker
             heights = {};
             world = {};
             parts = {};
-            AddRoads(roads, roadShapes, ground, light.surface, zones, workers, scene);
+            AddRoads(roads, roadShapes, mouths, ground, light.surface, zones, workers, scene);
             extras.light = std::move(light.light);
             extras.obstacles = MakeObstacles(light.tops);
         }

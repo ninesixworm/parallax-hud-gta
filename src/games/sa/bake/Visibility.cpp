@@ -14,6 +14,7 @@
 
 #include "core/bake/Pool.h"
 #include "core/bake/Raster.h"
+#include "games/sa/bake/Shading.h"
 
 namespace parallax::sa::baker
 {
@@ -179,8 +180,9 @@ namespace parallax::sa::baker
                                     std::min(box.right - left, kTile - 1), std::min(box.top - bottom, kTile - 1)});
             }
 
-            // Of two faces in the same place the one with the lower number is visible.
-            void Draw(__m128 a, __m128 b, __m128 c, int number)
+            // Of two faces in the same place the one with the lower number is visible. A face that turns its back to the
+            // viewer gets the second number.
+            void Draw(__m128 a, __m128 b, __m128 c, int number, int numberOfBack)
             {
                 a = _mm_sub_ps(a, origin_);
                 b = _mm_sub_ps(b, origin_);
@@ -223,7 +225,7 @@ namespace parallax::sa::baker
                                   _mm_setr_ps(stepA, stepB, -stepA - stepB, stepA * az + stepB * bz),
                                   _mm_setr_ps(riseA, riseB, -riseA - riseB, riseA * az + riseB * bz)};
                 const float nearest = cz + std::max({az, bz, 0.0f});
-                DrawBlocks(box, plane, nearest, _mm_set1_epi32(number));
+                DrawBlocks(box, plane, nearest, _mm_set1_epi32(area > 0.0f ? number : numberOfBack));
             }
 
             // Calls use(number) for the faces that are still visible, often several times for one.
@@ -521,12 +523,14 @@ namespace parallax::sa::baker
             std::vector<Group> groups;
         };
 
-        SortedFaces SortFaces(const World& world, const std::vector<Kind>& kinds)
+        // Only the faces for which isUsed(face) is true.
+        template <typename IsUsed>
+        SortedFaces SortFaces(const World& world, const Parts& parts, IsUsed&& isUsed)
         {
             const auto groupOf = [&](std::uint32_t face) -> int
             {
-                const int group = GroupOf(kinds[face]);
-                if (group < 0)
+                const int group = GroupOf(parts.kinds[face]);
+                if (group < 0 || !isUsed(face))
                 {
                     return -1;
                 }
@@ -614,96 +618,159 @@ namespace parallax::sa::baker
             const auto tile = [](int pixel) { return pixel >= 0 ? pixel / kTile : (pixel + 1) / kTile - 1; };
             return {tile(box.left), tile(box.bottom), tile(box.right) + 1, tile(box.top) + 1};
         }
-    }
 
-    std::vector<std::uint8_t> FindVisibleFaces(const World& world, const std::vector<Kind>& kinds, const Workers& workers)
-    {
-        const SortedFaces sorted = SortFaces(world, kinds);
-        const std::vector<Group>& groups = sorted.groups;
-        std::vector<std::uint8_t> visible(world.faces.size());
-        // The faces of each group that nobody has seen yet.
-        std::vector<std::vector<std::uint32_t>> unseen(groups.size());
-        std::vector<GroupBox> boxes(groups.size());
-        bake::Pool<Picture> pictures;
-        for (const Vec3& direction : ViewDirections())
+        // Looks at the faces from all sides, and marks those that can be seen.
+        void LookAt(const SortedFaces& sorted, std::vector<std::uint8_t>& visible, const Workers& workers)
         {
-            const View view(direction);
-            Window all{std::numeric_limits<int>::max(), std::numeric_limits<int>::max(), std::numeric_limits<int>::min(),
-                       std::numeric_limits<int>::min()};
-            workers.ForEach(groups.size(), [&](std::size_t i)
+            const std::vector<Group>& groups = sorted.groups;
+            const auto count = static_cast<int>(sorted.faces.size());
+            // The faces of each group that nobody has seen yet.
+            std::vector<std::vector<std::uint32_t>> unseen(groups.size());
+            std::vector<GroupBox> boxes(groups.size());
+            bake::Pool<Picture> pictures;
+            for (const Vec3& direction : ViewDirections())
             {
-                boxes[i] = BoxOf(groups[i], view);
-                unseen[i].clear();
-                for (std::uint32_t face = groups[i].first; face < groups[i].first + groups[i].count; ++face)
+                const View view(direction);
+                Window all{std::numeric_limits<int>::max(), std::numeric_limits<int>::max(), std::numeric_limits<int>::min(),
+                           std::numeric_limits<int>::min()};
+                workers.ForEach(groups.size(), [&](std::size_t i)
                 {
-                    if (visible[sorted.faces[face]] == 0)
+                    boxes[i] = BoxOf(groups[i], view);
+                    unseen[i].clear();
+                    for (std::uint32_t face = groups[i].first; face < groups[i].first + groups[i].count; ++face)
                     {
-                        unseen[i].push_back(face);
+                        if (visible[sorted.faces[face]] == 0)
+                        {
+                            unseen[i].push_back(face);
+                        }
                     }
-                }
-            });
-            for (const GroupBox& box : boxes)
-            {
-                const Window tiles = TilesOf(box.pixels);
-                all = {std::min(all.left, tiles.left), std::min(all.bottom, tiles.bottom), std::max(all.right, tiles.right),
-                       std::max(all.top, tiles.top)};
-            }
-            if (groups.empty())
-            {
-                break;
-            }
-            // The groups of each tile.
-            std::vector<std::vector<std::uint32_t>> groupsOf(static_cast<std::size_t>(all.Width()) * all.Height());
-            for (std::uint32_t i = 0; i < groups.size(); ++i)
-            {
-                const Window tiles = TilesOf(boxes[i].pixels);
-                for (int y = tiles.bottom; y < tiles.top; ++y)
-                {
-                    for (int x = tiles.left; x < tiles.right; ++x)
-                    {
-                        groupsOf[static_cast<std::size_t>(y - all.bottom) * all.Width() + (x - all.left)].push_back(i);
-                    }
-                }
-            }
-            workers.ForEach(groupsOf.size(), [&](std::size_t tile)
-            {
-                const auto picture = pictures.Borrow();
-                picture->Start((all.left + static_cast<int>(tile % all.Width())) * kTile,
-                               (all.bottom + static_cast<int>(tile / all.Width())) * kTile);
-                for (const std::uint32_t number : groupsOf[tile])
-                {
-                    for (const std::uint32_t i : unseen[number])
-                    {
-                        const Triangle& triangle = sorted.triangles[i];
-                        picture->Want(view(triangle.a), view(triangle.b), view(triangle.c));
-                    }
-                }
-                if (!picture->Clear())
-                {
-                    return;
-                }
-                // What is near hides the rest, so it comes first.
-                std::ranges::sort(groupsOf[tile], std::greater{}, [&](std::uint32_t number) { return boxes[number].nearest; });
-                for (const std::uint32_t number : groupsOf[tile])
-                {
-                    if (!picture->IsWanted(boxes[number].pixels))
-                    {
-                        continue;
-                    }
-                    const Group& group = groups[number];
-                    for (std::uint32_t i = group.first; i < group.first + group.count; ++i)
-                    {
-                        const Triangle& triangle = sorted.triangles[i];
-                        picture->Draw(view(triangle.a), view(triangle.b), view(triangle.c), static_cast<int>(i));
-                    }
-                }
-                picture->ForEachVisible([&](int face)
-                {
-                    // Several threads may write the same 1.
-                    std::atomic_ref(visible[sorted.faces[face]]).store(1, std::memory_order_relaxed);
                 });
+                for (const GroupBox& box : boxes)
+                {
+                    const Window tiles = TilesOf(box.pixels);
+                    all = {std::min(all.left, tiles.left), std::min(all.bottom, tiles.bottom), std::max(all.right, tiles.right),
+                           std::max(all.top, tiles.top)};
+                }
+                if (groups.empty())
+                {
+                    break;
+                }
+                // The groups of each tile.
+                std::vector<std::vector<std::uint32_t>> groupsOf(static_cast<std::size_t>(all.Width()) * all.Height());
+                for (std::uint32_t i = 0; i < groups.size(); ++i)
+                {
+                    const Window tiles = TilesOf(boxes[i].pixels);
+                    for (int y = tiles.bottom; y < tiles.top; ++y)
+                    {
+                        for (int x = tiles.left; x < tiles.right; ++x)
+                        {
+                            groupsOf[static_cast<std::size_t>(y - all.bottom) * all.Width() + (x - all.left)].push_back(i);
+                        }
+                    }
+                }
+                workers.ForEach(groupsOf.size(), [&](std::size_t tile)
+                {
+                    const auto picture = pictures.Borrow();
+                    picture->Start((all.left + static_cast<int>(tile % all.Width())) * kTile,
+                                   (all.bottom + static_cast<int>(tile / all.Width())) * kTile);
+                    for (const std::uint32_t number : groupsOf[tile])
+                    {
+                        for (const std::uint32_t i : unseen[number])
+                        {
+                            const Triangle& triangle = sorted.triangles[i];
+                            picture->Want(view(triangle.a), view(triangle.b), view(triangle.c));
+                        }
+                    }
+                    if (!picture->Clear())
+                    {
+                        return;
+                    }
+                    // What is near hides the rest, so it comes first.
+                    std::ranges::sort(groupsOf[tile], std::greater{}, [&](std::uint32_t number) { return boxes[number].nearest; });
+                    for (const std::uint32_t number : groupsOf[tile])
+                    {
+                        if (!picture->IsWanted(boxes[number].pixels))
+                        {
+                            continue;
+                        }
+                        const Group& group = groups[number];
+                        for (std::uint32_t i = group.first; i < group.first + group.count; ++i)
+                        {
+                            const Triangle& triangle = sorted.triangles[i];
+                            const auto face = static_cast<int>(i);
+                            picture->Draw(view(triangle.a), view(triangle.b), view(triangle.c), face, face + count);
+                        }
+                    }
+                    picture->ForEachVisible([&](int face)
+                    {
+                        // Several threads may write the same 1.
+                        std::atomic_ref(visible[sorted.faces[face % count]]).store(1, std::memory_order_relaxed);
+                    });
+                });
+            }
+        }
+
+        // Whether a face looks away from the middle of its house. A single wall has no inner side, so the sunny side counts.
+        bool IsOuterSide(const World& world, const Parts& parts, std::uint32_t face)
+        {
+            constexpr float kThin = 0.3f; // meters
+            const Triangle triangle = world.At(face);
+            const Vec3 normal = triangle.Across() * (1.0f / (Length(triangle.Across()) + 1e-9f));
+            const float away = Dot(normal, triangle.Middle() - parts.parts[parts.partOf[face]].Middle());
+            return std::fabs(away) > kThin ? away > 0.0f : Dot(normal, kLight) > 0.0f;
+        }
+
+        // The game has many walls twice, once for each side. Where both can be seen, such as a pane of glass or a fence, the
+        // outer side stays, so all of it has the same shade.
+        void LeaveOutInnerSides(const World& world, const Parts& parts, std::vector<std::uint8_t>& visible,
+                                const Workers& workers)
+        {
+            struct Side
+            {
+                float place; // along a line that no wall is parallel to
+                Vec3 middle;
+                Vec3 across;
+                std::uint32_t face;
+            };
+            constexpr Vec3 kLine{0.607f, 0.531f, 0.591f};
+            constexpr float kSame = 0.01f; // meters
+            workers.ForEach(world.objects.size(), [&](std::size_t i)
+            {
+                const WorldObject& object = world.objects[i];
+                std::vector<Side> sides;
+                for (std::uint32_t face = object.firstFace; face < object.firstFace + object.faceCount; ++face)
+                {
+                    if (visible[face] != 0 && parts.partOf[face] != Parts::kNone)
+                    {
+                        const Triangle triangle = world.At(face);
+                        sides.push_back({Dot(triangle.Middle(), kLine), triangle.Middle(), triangle.Across(), face});
+                    }
+                }
+                std::ranges::sort(sides, {}, &Side::place);
+                for (std::size_t a = 0; a < sides.size(); ++a)
+                {
+                    for (std::size_t b = a + 1; b < sides.size() && sides[b].place - sides[a].place < kSame; ++b)
+                    {
+                        const bool isTwin = Length(sides[a].middle - sides[b].middle) < kSame &&
+                                            Length(sides[a].across + sides[b].across) < 0.01f * Length(sides[a].across);
+                        if (isTwin)
+                        {
+                            visible[IsOuterSide(world, parts, sides[a].face) ? sides[b].face : sides[a].face] = 0;
+                        }
+                    }
+                }
             });
         }
+    }
+
+    std::vector<std::uint8_t> FindVisibleFaces(const World& world, const Parts& parts, const Workers& workers)
+    {
+        std::vector<std::uint8_t> visible(world.faces.size());
+        LookAt(SortFaces(world, parts, [&](std::uint32_t face) { return !parts.IsDetail(face); }), visible, workers);
+        // Then the small things, among everything that can be seen: what is hidden itself hides nothing else.
+        LookAt(SortFaces(world, parts, [&](std::uint32_t face) { return parts.IsDetail(face) || visible[face] != 0; }), visible,
+               workers);
+        LeaveOutInnerSides(world, parts, visible, workers);
         return visible;
     }
 

@@ -36,7 +36,9 @@ namespace parallax::files
     {
         std::vector<RoadNode> nodes; // without the ones for boats
         std::vector<RoadLink> links; // sorted by their nodes, each pair only once
-        std::vector<Vec3> footpaths; // the nodes of people on foot
+        // The same for people on foot, whose ways have no lanes.
+        std::vector<RoadNode> footNodes;
+        std::vector<RoadLink> footLinks;
     };
 
     // The game keeps its paths in 64 squares, nodes0.dat to nodes63.dat. An empty square means a missing or damaged file.

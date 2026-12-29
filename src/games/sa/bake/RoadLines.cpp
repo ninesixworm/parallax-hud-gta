@@ -14,6 +14,7 @@
 
 #include "core/bake/PointIndex.h"
 #include "core/bake/Sets.h"
+#include "games/sa/bake/ExtraRoads.h"
 #include "games/sa/bake/SurfaceFinder.h"
 
 namespace parallax::sa::baker
@@ -22,28 +23,6 @@ namespace parallax::sa::baker
     {
         constexpr float kStep = 3.0f; // meters between the points of a line
         constexpr float kUnknown = std::numeric_limits<float>::quiet_NaN();
-
-        // Paved roads that the game has no nodes for, with their widths.
-        struct ExtraRoad
-        {
-            std::vector<Vec3> points;
-            float width;
-        };
-
-        const std::vector<ExtraRoad>& ExtraRoads()
-        {
-            static const std::vector<ExtraRoad> roads{
-                {{{-424, 2700}, {-409, 2693}, {-392, 2681}, {-373, 2667}}, 11.4f},
-                {{{-932, -1399}, {-925, -1414}, {-915, -1445}, {-913.3f, -1465}, {-912.5f, -1490}, {-906, -1526.7f},
-                  {-891.7f, -1545}, {-868.3f, -1556}, {-846.7f, -1557.3f}, {-833.3f, -1568.3f}, {-830.7f, -1586.7f},
-                  {-833.3f, -1608.3f}, {-860, -1619.3f}, {-906.7f, -1628.7f}, {-936.7f, -1625}, {-958.3f, -1635},
-                  {-962.3f, -1660}, {-963.3f, -1693.3f}, {-962.3f, -1719}},
-                 8.4f},
-                {{{-245, 140}, {-233.3f, 133.3f}, {-210, 115}, {-190, 103.3f}, {-163.3f, 92.3f}, {-133.3f, 83.3f},
-                  {-100, 72.3f}, {-86.7f, 69.3f}},
-                 7.4f}};
-            return roads;
-        }
 
         // A gap in the game's own network that no rule can see: a highway in the desert.
         constexpr Vec3 kGap[] = {{830, 1722, 4}, {813, 1808, 3}};
@@ -216,7 +195,8 @@ namespace parallax::sa::baker
         class LineDrawer
         {
         public:
-            explicit LineDrawer(const files::RoadNetwork& network) : nodes_(network.nodes), links_(network.links)
+            LineDrawer(const std::vector<files::RoadNode>& nodes, const std::vector<files::RoadLink>& links)
+                : nodes_(nodes), links_(links)
             {
                 neighbors_.resize(nodes_.size());
                 for (std::uint32_t i = 0; i < links_.size(); ++i)
@@ -503,6 +483,178 @@ namespace parallax::sa::baker
             std::vector<std::vector<std::uint32_t>> next_;
         };
 
+        // Finds the paths among the ways of the people. In the streets they walk on the pavements, which the map shows
+        // already. But in a park or on a hill a strip of another color lies under their way.
+        class FootpathFinder
+        {
+        public:
+            explicit FootpathFinder(const Ground& ground) : ground_(ground)
+            {
+            }
+
+            std::vector<Draft> Find(const std::vector<Draft>& ways) const
+            {
+                constexpr float kLongestGap = 15.0f; // where the way crosses a street or a square
+                constexpr float kShortest = 30.0f;
+                std::vector<Draft> paths;
+                for (const Draft& way : ways)
+                {
+                    const std::vector<Vec3>& points = way.line.points;
+                    const std::vector<float> steps = StepsOf(points);
+                    std::array<std::vector<float>, 2> reach;
+                    std::vector<std::uint8_t> isPath = Measure(points, reach);
+                    const std::vector<std::uint8_t> before = isPath;
+                    ForEachRun(before, [&](std::size_t first, std::size_t end)
+                    {
+                        if (before[first] == 0 && first > 0 && end < points.size() && Sum(steps, first, end) < kLongestGap)
+                        {
+                            std::fill(isPath.begin() + static_cast<std::ptrdiff_t>(first),
+                                      isPath.begin() + static_cast<std::ptrdiff_t>(end), std::uint8_t{1});
+                        }
+                    });
+                    ForEachRun(isPath, [&](std::size_t first, std::size_t end)
+                    {
+                        if (isPath[first] != 0 && Sum(steps, first, end) > kShortest)
+                        {
+                            paths.push_back(MakePath(way.line, reach, first, end));
+                        }
+                    });
+                }
+                return paths;
+            }
+
+        private:
+            // How far the strip under each point reaches to its sides, and whether there is one.
+            std::vector<std::uint8_t> Measure(const std::vector<Vec3>& points, std::array<std::vector<float>, 2>& reach) const
+            {
+                constexpr float kProbe = 0.5f; // meters
+                constexpr float kWidest = 9.0f; // on one side
+                constexpr float kWidestPath = 14.0f;
+                const std::vector<Vec3> directions = DirectionsOf(points);
+                reach = {std::vector<float>(points.size(), kUnknown), std::vector<float>(points.size(), kUnknown)};
+                std::vector<std::uint8_t> isPath(points.size());
+                for (std::size_t i = 0; i < points.size(); ++i)
+                {
+                    const Cover cover = CoverAt(points[i]);
+                    if (cover != Cover::Paved && cover != Cover::Tarmac && cover != Cover::Earth && cover != Cover::Sand)
+                    {
+                        continue;
+                    }
+                    for (const int side : {0, 1})
+                    {
+                        const Vec3 across = Vec3{-directions[i].y, directions[i].x, 0.0f} * (side == 0 ? 1.0f : -1.0f);
+                        for (float distance = kProbe; distance <= kWidest; distance += kProbe)
+                        {
+                            const Cover beside = CoverAt(points[i] + across * distance);
+                            if (beside != cover)
+                            {
+                                const bool isWild = beside == Cover::Green || beside == Cover::Dry || beside == Cover::Rock;
+                                reach[side][i] = isWild ? distance : kUnknown;
+                                break;
+                            }
+                        }
+                    }
+                    isPath[i] = reach[0][i] + reach[1][i] < kWidestPath; // false for an unknown one
+                }
+                return isPath;
+            }
+
+            // The nodes don't lie exactly in the middle of the strip.
+            Draft MakePath(const RoadLine& way, const std::array<std::vector<float>, 2>& reach, std::size_t first,
+                           std::size_t end) const
+            {
+                constexpr float kNarrowest = 2.6f;
+                constexpr float kWidest = 7.0f;
+                constexpr int kWindow = 9;
+                std::array<std::vector<float>, 2> sides;
+                for (const int side : {0, 1})
+                {
+                    sides[side].assign(reach[side].begin() + static_cast<std::ptrdiff_t>(first),
+                                       reach[side].begin() + static_cast<std::ptrdiff_t>(end));
+                    FillBetween(sides[side]);
+                    sides[side] = Average(Median(sides[side], kWindow), kWindow);
+                }
+                Draft path;
+                RoadLine& line = path.line;
+                line.points.assign(way.points.begin() + static_cast<std::ptrdiff_t>(first),
+                                   way.points.begin() + static_cast<std::ptrdiff_t>(end));
+                const auto isEarth = [this](const Vec3& point)
+                {
+                    const Cover cover = CoverAt(point);
+                    return cover == Cover::Earth || cover == Cover::Sand;
+                };
+                line.kind = 2 * std::ranges::count_if(line.points, isEarth) > std::ssize(line.points) ? RoadKind::Path
+                                                                                                       : RoadKind::Walk;
+                const std::vector<Vec3> directions = DirectionsOf(line.points);
+                std::vector<float> widths(line.Size());
+                for (std::size_t i = 0; i < line.Size(); ++i)
+                {
+                    const Vec3 left{-directions[i].y, directions[i].x, 0.0f};
+                    line.points[i] = line.points[i] + left * ((sides[0][i] - sides[1][i]) / 2.0f);
+                    widths[i] = sides[0][i] + sides[1][i];
+                }
+                std::ranges::nth_element(widths, widths.begin() + static_cast<std::ptrdiff_t>(widths.size() / 2));
+                line.width = std::clamp(widths[widths.size() / 2], kNarrowest, kWidest);
+                return path;
+            }
+
+            Cover CoverAt(const Vec3& place) const
+            {
+                return static_cast<Cover>(ground_.cover.Near(PixelOf(place.x), PixelOf(place.y)));
+            }
+
+            const Ground& ground_;
+        };
+
+        // Finds the lines that pass a place. The railways are none of them.
+        class PointsOfLines
+        {
+        public:
+            explicit PointsOfLines(const std::vector<RoadLine>& lines)
+            {
+                std::vector<Vec3> points;
+                for (std::uint32_t i = 0; i < lines.size(); ++i)
+                {
+                    if (lines[i].kind != RoadKind::Rail)
+                    {
+                        first_.resize(i + 1, points.size());
+                        points.insert(points.end(), lines[i].points.begin(), lines[i].points.end());
+                        lineOf_.resize(points.size(), i);
+                    }
+                }
+                index_ = bake::PointIndex(std::move(points));
+            }
+
+            // Calls use(line, i, distance) for each point `i` of a line that is not farther than the radius, seen from above.
+            template <typename Use>
+            void ForEachWithin(const Vec3& place, float radius, Use&& use) const
+            {
+                index_.ForEachWithin(place, radius, [&](std::uint32_t point, float distance)
+                {
+                    use(lineOf_[point], point - first_[lineOf_[point]], distance);
+                });
+            }
+
+            // Calls use(line) for the lines that a road with its end here belongs to, some of them more than once.
+            template <typename Use>
+            void ForEachTouching(const Vec3& end, Use&& use) const
+            {
+                constexpr float kTouch = 7.0f;
+                index_.ForEachWithin(end, kTouch, [&](std::uint32_t point, float distance)
+                {
+                    if (std::hypot(distance, index_.Points()[point].z - end.z) <= kTouch)
+                    {
+                        use(lineOf_[point]);
+                    }
+                });
+            }
+
+        private:
+            bake::PointIndex index_;
+            std::vector<std::uint32_t> lineOf_; // for each point
+            std::vector<std::size_t> first_;    // the first point of each line
+        };
+
         // Puts the lines onto the ground of the game and measures the roads there.
         class LineFitter
         {
@@ -511,13 +663,22 @@ namespace parallax::sa::baker
                        const SurfaceFinder& surfaces, const Workers& workers)
                 : world_(world), ground_(ground), parts_(parts), workers_(workers), surfaces_(surfaces),
                   tops_(world, [&](std::uint32_t face)
-                        { return visible[face] != 0 && parts.kinds[face] != Kind::Water && parts.kinds[face] != Kind::Bars; })
+                {
+                    const Kind kind = parts.kinds[face];
+                    return visible[face] != 0 && kind != Kind::Water && kind != Kind::Bars && !parts.IsDetail(face);
+                }),
+                  isTrack_(world.textures.size())
             {
+                std::ranges::transform(world.textures, isTrack_.begin(), [](const WorldTexture& texture)
+                {
+                    return texture.surface == Surface::Dirt || IsTrack(texture.name) ? 1 : 0;
+                });
             }
 
             std::vector<RoadLine> Fit(std::vector<Draft> drafts)
             {
                 workers_.ForEach(drafts.size(), [&](std::size_t i) { MeasureTarmac(drafts[i]); });
+                SplitBySurface(drafts);
                 JoinDeadEnds(drafts);
                 AddMissingRoads(drafts);
 
@@ -535,6 +696,8 @@ namespace parallax::sa::baker
                 {
                     std::ranges::move(result, std::back_inserter(lines));
                 }
+                ShortenFaintEnds(lines);
+                LeaveOutPathsOnRoads(lines);
                 LeaveOutLonelyRoads(lines);
                 return lines;
             }
@@ -558,7 +721,7 @@ namespace parallax::sa::baker
                 const std::vector<Vec3>& points = draft.line.points;
                 draft.tarmac.assign(points.size(), kUnknown);
                 draft.reach = {draft.tarmac, draft.tarmac};
-                if (draft.line.kind == RoadKind::Rail)
+                if (draft.line.kind == RoadKind::Rail || IsForPeople(draft.line.kind))
                 {
                     return;
                 }
@@ -632,6 +795,125 @@ namespace parallax::sa::baker
                 }
             }
 
+            // A street can go on as a dirt track, and a track can lead onto tarmac. Each of them becomes a line of its own.
+            void SplitBySurface(std::vector<Draft>& drafts) const
+            {
+                std::vector<std::vector<Draft>> results(drafts.size());
+                workers_.ForEach(drafts.size(), [&](std::size_t i)
+                {
+                    const RoadLine& line = drafts[i].line;
+                    if (line.kind != RoadKind::Road)
+                    {
+                        results[i].push_back(std::move(drafts[i]));
+                        return;
+                    }
+                    ForEachRun(FindTracks(line), [&](std::size_t first, std::size_t end)
+                    {
+                        // The next point belongs to both, so there is no gap.
+                        results[i].push_back(PartOf(drafts[i], first, std::min(end + 1, line.Size())));
+                    });
+                });
+                drafts.clear();
+                for (std::vector<Draft>& result : results)
+                {
+                    std::ranges::move(result, std::back_inserter(drafts));
+                }
+            }
+
+            static constexpr float kBesideMiddle = 2.0f; // meters
+
+            // What a street runs over at one of its points, a little to both sides included.
+            struct Bed
+            {
+                int tarmac = 0;
+                int natural = 0;
+                int way = 0; // where one sees that there is a way: tarmac, a track, the boards of a bridge
+                int all = 0;
+
+                bool IsWithoutWay() const
+                {
+                    return all > 0 && way == 0;
+                }
+            };
+
+            std::vector<Bed> BedsOf(const RoadLine& line) const
+            {
+                constexpr float kReach = 2.6f;
+                const std::vector<Vec3> directions = DirectionsOf(line.points);
+                std::vector<Bed> beds(line.Size());
+                for (std::size_t i = 0; i < line.Size(); ++i)
+                {
+                    for (const float side : {-kBesideMiddle, 0.0f, kBesideMiddle})
+                    {
+                        const Vec3 place = line.points[i] + Vec3{-directions[i].y, directions[i].x, 0.0f} * side;
+                        if (const auto hit = surfaces_.Nearest(place.x, place.y, place.z, kReach))
+                        {
+                            const WorldTexture& texture = world_.TextureAt(hit.face);
+                            const bool isTarmac = texture.surface == Surface::Tarmac;
+                            const bool isNatural = IsNatural(texture.surface);
+                            const bool isOpen = isNatural || texture.surface == Surface::Pavement;
+                            ++beds[i].all;
+                            beds[i].tarmac += isTarmac ? 1 : 0;
+                            beds[i].natural += isNatural ? 1 : 0;
+                            beds[i].way += !isOpen || (isNatural && isTrack_[world_.textureOf[hit.face]] != 0) ? 1 : 0;
+                        }
+                    }
+                }
+                return beds;
+            }
+
+            // For each point of a street whether it is only a track there.
+            std::vector<std::uint8_t> FindTracks(const RoadLine& line) const
+            {
+                constexpr float kShortest = 40.0f;
+                constexpr int kWindow = 11;
+                const std::vector<Bed> beds = BedsOf(line);
+                std::vector<float> natural(line.Size());
+                std::ranges::transform(beds, natural.begin(), [](const Bed& bed)
+                {
+                    // The boards of a bridge and a paved yard belong to the way that leads there.
+                    return bed.natural == 0 && bed.tarmac == 0 ? kUnknown : bed.natural > bed.tarmac ? 1.0f : 0.0f;
+                });
+                if (std::ranges::all_of(natural, [](float value) { return std::isnan(value); }))
+                {
+                    return std::vector<std::uint8_t>(line.Size());
+                }
+                FillBetween(natural);
+                natural = Average(natural, kWindow);
+                std::vector<std::uint8_t> isTrack(line.Size());
+                std::ranges::transform(natural, isTrack.begin(), [](float share) { return share > 0.5f ? 1 : 0; });
+
+                const std::vector<float> steps = StepsOf(line.points);
+                for (const std::uint8_t wanted : {1, 0})
+                {
+                    const std::vector<std::uint8_t> before = isTrack;
+                    ForEachRun(before, [&](std::size_t first, std::size_t end)
+                    {
+                        if (before[first] == wanted && end - first < before.size() && Sum(steps, first, end) < kShortest)
+                        {
+                            std::fill(isTrack.begin() + static_cast<std::ptrdiff_t>(first),
+                                      isTrack.begin() + static_cast<std::ptrdiff_t>(end), static_cast<std::uint8_t>(1 - wanted));
+                        }
+                    });
+                }
+                return isTrack;
+            }
+
+            static Draft PartOf(const Draft& draft, std::size_t first, std::size_t end)
+            {
+                const auto part = [&](const auto& values)
+                {
+                    return std::remove_cvref_t<decltype(values)>(values.begin() + static_cast<std::ptrdiff_t>(first),
+                                                                 values.begin() + static_cast<std::ptrdiff_t>(end));
+                };
+                Draft result = draft;
+                result.line.points = part(draft.line.points);
+                result.tarmac = part(draft.tarmac);
+                result.reach = {part(draft.reach[0]), part(draft.reach[1])};
+                result.line.isDead = {draft.line.isDead[0] && first == 0, draft.line.isDead[1] && end == draft.line.Size()};
+                return result;
+            }
+
             // Dead ends that face each other over tarmac belong together.
             void JoinDeadEnds(std::vector<Draft>& drafts) const
             {
@@ -648,7 +930,7 @@ namespace parallax::sa::baker
                     const RoadLine& line = drafts[i].line;
                     for (const int side : {0, 1})
                     {
-                        if (line.kind != RoadKind::Rail && line.isDead[side])
+                        if (line.isDead[side])
                         {
                             const std::size_t inner = std::min<std::size_t>(4, line.Size() - 1);
                             const Vec3& last = side == 0 ? line.points.front() : line.points.back();
@@ -681,13 +963,15 @@ namespace parallax::sa::baker
                         const int count = static_cast<int>(length / kStep) + 1;
                         std::vector<Vec3> points;
                         int onTarmac = 0;
+                        int underHouse = 0; // the driveways of two houses that stand back to back
                         for (int step = 0; step < count; ++step)
                         {
                             const float share = static_cast<float>(step) / static_cast<float>(std::max(1, count - 1));
                             points.push_back(end.at + (other.at - end.at) * share);
                             onTarmac += NearestTarmac(points.back().x, points.back().y, points.back().z, 3.5f) ? 1 : 0;
+                            underHouse += IsUnderHouse(points.back()) ? 1 : 0;
                         }
-                        if (static_cast<float>(onTarmac) > 0.7f * static_cast<float>(count))
+                        if (static_cast<float>(onTarmac) > 0.7f * static_cast<float>(count) && 4 * underHouse < count)
                         {
                             best = j;
                             shortest = length;
@@ -711,6 +995,13 @@ namespace parallax::sa::baker
                     drafts[end.draft].line.isDead[end.side] = false;
                     drafts[ends[*best].draft].line.isDead[ends[*best].side] = false;
                 }
+            }
+
+            bool IsUnderHouse(const Vec3& point) const
+            {
+                constexpr float kAbove = 2.5f;
+                const auto hit = tops_.Top(point.x, point.y);
+                return hit && hit.z > point.z + kAbove && parts_.kinds[hit.face] == Kind::House;
             }
 
             void AddRoad(RoadLine line, float reach, std::vector<Draft>& drafts) const
@@ -973,6 +1264,107 @@ namespace parallax::sa::baker
                 });
             }
 
+            // Whether something sets a road off from both of its sides, most of the way: it is a paved bed between curbs, or
+            // a strip of another color in the grass.
+            bool HasEdges(const RoadLine& line, std::size_t first, std::size_t end) const
+            {
+                constexpr float kReach = 2.6f;
+                const std::vector<Vec3> directions = DirectionsOf(line.points);
+                std::size_t count = 0;
+                for (std::size_t i = first; i < end; ++i)
+                {
+                    const Vec3& point = line.points[i];
+                    if (const auto bed = surfaces_.Nearest(point.x, point.y, point.z, kReach))
+                    {
+                        const Vec3 across{-directions[i].y, directions[i].x, 0.0f};
+                        count += HasEdge(point, across, bed) && HasEdge(point, across * -1.0f, bed) ? 1 : 0;
+                    }
+                }
+                return 2 * count > end - first;
+            }
+
+            bool HasEdge(const Vec3& point, const Vec3& across, SurfaceFinder::Hit bed) const
+            {
+                constexpr float kProbe = 0.5f; // meters
+                constexpr float kWidest = 8.0f;
+                constexpr float kCurb = 0.08f;
+                constexpr float kHighest = 1.2f;
+                constexpr int kEnough = 3; // probes on another surface, so no crack or line of paint counts
+                const bool isNatural = IsNatural(world_.TextureAt(bed.face).surface);
+                float z = bed.z;
+                int other = 0;
+                for (float distance = kProbe; distance <= kWidest; distance += kProbe)
+                {
+                    const Vec3 place = point + across * distance;
+                    const auto hit = surfaces_.Nearest(place.x, place.y, z, kHighest);
+                    if (!hit)
+                    {
+                        return false;
+                    }
+                    other = world_.textureOf[hit.face] != world_.textureOf[bed.face] ? other + 1 : 0;
+                    if (isNatural ? other == kEnough : hit.z - z > kCurb)
+                    {
+                        return true;
+                    }
+                    z = hit.z;
+                }
+                return false;
+            }
+
+            // The police and the harvesters of the game also drive over squares, lawns, aprons and fields, where one sees
+            // no way at all. For each point whether that is so.
+            std::vector<std::uint8_t> FindInvisible(const RoadLine& line, const std::vector<float>& steps) const
+            {
+                constexpr float kLongestGap = 25.0f; // something like a way between two parts without one
+                constexpr float kMostOfAll = 0.75f;
+                constexpr float kShortest = 200.0f;
+                constexpr float kSmallestShare = 0.25f; // a street over a dam is long too, but only a bit of its line
+                constexpr float kShortestNarrow = 30.0f;
+                const std::size_t count = line.Size();
+                const std::vector<Bed> beds = BedsOf(line);
+                std::vector<std::uint8_t> isInvisible(count);
+                std::ranges::transform(beds, isInvisible.begin(), [](const Bed& bed) { return bed.IsWithoutWay(); });
+                const auto fill = [&](std::size_t first, std::size_t end, std::uint8_t value)
+                {
+                    std::fill(isInvisible.begin() + static_cast<std::ptrdiff_t>(first),
+                              isInvisible.begin() + static_cast<std::ptrdiff_t>(end), value);
+                };
+                std::vector<std::uint8_t> before = isInvisible;
+                ForEachRun(before, [&](std::size_t first, std::size_t end)
+                {
+                    if (before[first] == 0 && first > 0 && end < count && Sum(steps, first, end) < kLongestGap)
+                    {
+                        fill(first, end, 1);
+                    }
+                });
+                before = isInvisible;
+                const bool isNarrow = line.lanes < 2 && !line.isTwoWay;
+                float all = 0.0f;
+                ForEachRun(before, [&](std::size_t first, std::size_t end)
+                {
+                    if (before[first] == 0)
+                    {
+                        return;
+                    }
+                    if (HasEdges(line, first, end))
+                    {
+                        fill(first, end, 0);
+                        return;
+                    }
+                    const float length = Sum(steps, first, end);
+                    all += length;
+                    if (length < (isNarrow ? kShortestNarrow : std::max(kShortest, kSmallestShare * line.length)))
+                    {
+                        fill(first, end, 0);
+                    }
+                });
+                if (all > kMostOfAll * line.length)
+                {
+                    fill(0, count, 1);
+                }
+                return isInvisible;
+            }
+
             // Long parts without a surface are no road, and neither are lines across aprons and yards.
             void FindGaps(const Draft& draft, const std::vector<float>& steps, const std::vector<std::uint8_t>& isMissing,
                           std::vector<std::uint8_t>& isRoad) const
@@ -985,6 +1377,19 @@ namespace parallax::sa::baker
                     std::fill(isRoad.begin() + static_cast<std::ptrdiff_t>(first),
                               isRoad.begin() + static_cast<std::ptrdiff_t>(end), std::uint8_t{0});
                 };
+                if (line.kind == RoadKind::Road || line.kind == RoadKind::Dirt)
+                {
+                    // The end of a road is round, and it stays on the tarmac.
+                    const auto end = static_cast<std::size_t>(std::ceil((line.width / 2.0f + kBesideMiddle) / kStep));
+                    const std::vector<std::uint8_t> isInvisible = FindInvisible(line, steps);
+                    ForEachRun(isInvisible, [&](std::size_t from, std::size_t to)
+                    {
+                        if (isInvisible[from] != 0)
+                        {
+                            leaveOut(from - std::min(from, end), std::min(to + end, count));
+                        }
+                    });
+                }
                 ForEachRun(isMissing, [&](std::size_t first, std::size_t end)
                 {
                     if (isMissing[first] != 0 && Sum(steps, first, end) > 25.0f)
@@ -1031,7 +1436,7 @@ namespace parallax::sa::baker
                         return std::remove_cvref_t<decltype(values)>(values.begin() + static_cast<std::ptrdiff_t>(first),
                                                                      values.begin() + static_cast<std::ptrdiff_t>(end));
                     };
-                    const std::array<bool, 2> isCut{first > 0, end < line.Size()};
+                    const std::array<bool, 2> isCut{line.isCut[0] || first > 0, line.isCut[1] || end < line.Size()};
                     RoadLine piece = line;
                     piece.points = part(line.points);
                     piece.left = part(line.left);
@@ -1054,22 +1459,88 @@ namespace parallax::sa::baker
                 return result;
             }
 
-            // Bits of road that belong to nothing: car parks, yards, runways.
-            static void LeaveOutLonelyRoads(std::vector<RoadLine>& lines)
+            // Where a road ends and no other one goes on, it is only there as far as one sees it.
+            void ShortenFaintEnds(std::vector<RoadLine>& lines) const
             {
-                constexpr float kTouch = 7.0f;
-                constexpr float kLonely = 260.0f; // meters of road that are connected
-                std::vector<Vec3> points;
-                std::vector<std::uint32_t> lineOf;
+                constexpr float kShortest = 30.0f;
+                constexpr int kLongestGap = 8; // points with something like a way
+                const PointsOfLines nearby(lines);
+                std::vector<RoadLine> result;
                 for (std::uint32_t i = 0; i < lines.size(); ++i)
                 {
-                    if (lines[i].kind != RoadKind::Rail)
+                    const RoadLine& line = lines[i];
+                    const std::size_t size = line.Size();
+                    std::vector<std::uint8_t> isRoad(size, 1);
+                    if (line.kind == RoadKind::Road || line.kind == RoadKind::Dirt)
                     {
-                        points.insert(points.end(), lines[i].points.begin(), lines[i].points.end());
-                        lineOf.resize(points.size(), i);
+                        const std::vector<Bed> beds = BedsOf(line);
+                        const std::vector<float> steps = StepsOf(line.points);
+                        for (const bool isStart : {true, false})
+                        {
+                            bool isJoined = false;
+                            nearby.ForEachTouching(isStart ? line.points.front() : line.points.back(),
+                                                   [&](std::uint32_t other) { isJoined = isJoined || other != i; });
+                            std::size_t count = 0;
+                            int gap = 0;
+                            for (std::size_t step = 0; step < size && gap <= kLongestGap && !isJoined; ++step)
+                            {
+                                const bool isFaint = beds[isStart ? step : size - 1 - step].IsWithoutWay();
+                                count = isFaint ? step + 1 : count;
+                                gap = isFaint ? 0 : gap + 1;
+                            }
+                            const std::size_t first = isStart ? 0 : size - count;
+                            if (Sum(steps, first, first + count) > kShortest && !HasEdges(line, first, first + count))
+                            {
+                                std::fill_n(isRoad.begin() + static_cast<std::ptrdiff_t>(first), count, std::uint8_t{0});
+                            }
+                        }
+                    }
+                    if (std::ranges::count(isRoad, 0) == 0)
+                    {
+                        result.push_back(line);
+                    }
+                    else
+                    {
+                        std::ranges::move(Split(line, isRoad), std::back_inserter(result));
                     }
                 }
-                const bake::PointIndex index(std::move(points));
+                lines = std::move(result);
+            }
+
+            // People also walk along the roads, where the strip under their way is the road itself.
+            void LeaveOutPathsOnRoads(std::vector<RoadLine>& lines) const
+            {
+                constexpr float kFarthest = 16.0f;
+                constexpr float kBetween = 2.0f; // meters
+                const PointsOfLines nearby(lines);
+                std::vector<RoadLine> kept;
+                for (const RoadLine& line : lines)
+                {
+                    const float reach = line.width / 2.0f + kBetween;
+                    const auto onRoad = std::ranges::count_if(line.points, [&](const Vec3& point)
+                    {
+                        bool isOnRoad = false;
+                        nearby.ForEachWithin(point, kFarthest, [&](std::uint32_t other, std::size_t i, float distance)
+                        {
+                            const RoadLine& road = lines[other];
+                            const bool isBeside = distance < std::max(road.left[i], road.right[i]) + reach;
+                            isOnRoad = isOnRoad || (isBeside && !IsForPeople(road.kind));
+                        });
+                        return isOnRoad;
+                    });
+                    if (!IsForPeople(line.kind) || 3 * onRoad < 2 * std::ssize(line.points))
+                    {
+                        kept.push_back(line);
+                    }
+                }
+                lines = std::move(kept);
+            }
+
+            // Bits of road that belong to nothing: car parks, yards, runways. But nobody builds a bridge for nothing.
+            void LeaveOutLonelyRoads(std::vector<RoadLine>& lines) const
+            {
+                constexpr float kLonely = 260.0f; // meters of road that are connected
+                const PointsOfLines nearby(lines);
                 bake::Sets sets(lines.size());
                 for (std::uint32_t i = 0; i < lines.size(); ++i)
                 {
@@ -1079,13 +1550,7 @@ namespace parallax::sa::baker
                     }
                     for (const Vec3& end : {lines[i].points.front(), lines[i].points.back()})
                     {
-                        index.ForEachWithin(end, kTouch, [&](std::uint32_t point, float distance)
-                        {
-                            if (std::hypot(distance, index.Points()[point].z - end.z) <= kTouch)
-                            {
-                                sets.Join(i, lineOf[point]);
-                            }
-                        });
+                        nearby.ForEachTouching(end, [&](std::uint32_t other) { sets.Join(i, other); });
                     }
                 }
                 std::vector<float> lengths(lines.size());
@@ -1096,7 +1561,8 @@ namespace parallax::sa::baker
                 std::vector<RoadLine> kept;
                 for (std::uint32_t i = 0; i < lines.size(); ++i)
                 {
-                    if (lines[i].kind == RoadKind::Rail || lengths[sets.Find(i)] >= kLonely)
+                    if (lines[i].kind == RoadKind::Rail || IsForPeople(lines[i].kind) || lengths[sets.Find(i)] >= kLonely ||
+                        IsOnBridge(lines[i]))
                     {
                         kept.push_back(std::move(lines[i]));
                     }
@@ -1104,12 +1570,24 @@ namespace parallax::sa::baker
                 lines = std::move(kept);
             }
 
+            bool IsOnBridge(const RoadLine& line) const
+            {
+                constexpr float kReach = 2.6f;
+                const auto count = std::ranges::count_if(line.points, [&](const Vec3& point)
+                {
+                    const auto hit = surfaces_.Nearest(point.x, point.y, point.z, kReach);
+                    return hit && (ground_.faces[hit.face] & Ground::kDeck) != 0;
+                });
+                return 3 * count > std::ssize(line.points);
+            }
+
             const World& world_;
             const Ground& ground_;
             const Parts& parts_;
             const Workers& workers_;
             const SurfaceFinder& surfaces_;
-            SurfaceFinder tops_;     // everything that one sees from above
+            SurfaceFinder tops_; // everything large that one sees from above
+            std::vector<std::uint8_t> isTrack_; // for each texture
         };
     }
 
@@ -1151,8 +1629,10 @@ namespace parallax::sa::baker
                             const files::RoadNetwork& network, const std::vector<std::vector<Vec3>>& tracks,
                             const Workers& workers)
     {
-        LineDrawer drawer(network);
+        LineDrawer drawer(network.nodes, network.links);
         std::vector<Draft> drafts = drawer.Draw();
+        std::ranges::move(FootpathFinder(ground).Find(LineDrawer(network.footNodes, network.footLinks).Draw()),
+                          std::back_inserter(drafts));
         // The railway around the state and the tram of San Fierro. The other files of the game are the same tracks again.
         constexpr std::size_t kUsedTracks[] = {0, 3};
         for (const std::size_t number : kUsedTracks)

@@ -60,6 +60,7 @@ namespace parallax::sa::baker
         std::uint32_t model = 0; // see World::coordinates
         std::uint32_t firstFace = 0;
         std::uint32_t faceCount = 0;
+        bool isSeabed = false;
     };
 
     using Corners = std::array<std::uint32_t, 3>;
@@ -91,8 +92,8 @@ namespace parallax::sa::baker
         std::vector<std::uint16_t> objectOf;
         std::vector<WorldTexture> textures;
         std::vector<WorldObject> objects;
-        // Where the corners of a model lie on its textures, three for each triangle. Only for the models with a pattern
-        // of bars; empty for the others.
+        // Where the corners of a model lie on its textures, three for each triangle. Only for the models with bars or
+        // fences; empty for the others.
         std::vector<std::vector<files::TextureCoordinate>> coordinates;
 
         Triangle At(std::uint32_t face) const

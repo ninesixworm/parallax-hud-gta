@@ -28,6 +28,7 @@ namespace parallax::bake
         std::array<std::uint32_t, 3> colors;
         std::array<PatternPlace, 3> places; // of the corners
         std::uint32_t pattern = 0;
+        bool isNearby = false; // see map::BarHeader
     };
 
     struct Bars

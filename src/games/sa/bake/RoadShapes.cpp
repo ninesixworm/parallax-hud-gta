@@ -9,6 +9,7 @@
 #include <iterator>
 #include <limits>
 #include <map>
+#include <optional>
 #include <set>
 #include <span>
 #include <unordered_map>
@@ -33,6 +34,8 @@ namespace parallax::sa::baker
                 return 3.4f;
             case RoadKind::Dirt:
                 return 2.0f;
+            case RoadKind::Path:
+            case RoadKind::Walk:
             case RoadKind::Rail:
                 break;
             }
@@ -461,10 +464,16 @@ namespace parallax::sa::baker
             template <std::size_t Count>
             float Blend(const std::array<PointIndex::Found, Count>& found) const
             {
+                constexpr float kOtherLeg = 1.5f; // meters of height: the next leg of a serpentine lies close by
+                const float nearest = points_.Points()[found[0].point].z;
                 float sum = 0.0f;
                 float total = 0.0f;
                 for (const PointIndex::Found& one : found)
                 {
+                    if (std::fabs(points_.Points()[one.point].z - nearest) > kOtherLeg)
+                    {
+                        continue;
+                    }
                     const float distance = std::max(one.distance, 0.3f);
                     const float weight = 1.0f / (distance * distance);
                     sum += points_.Points()[one.point].z * weight;
@@ -502,10 +511,17 @@ namespace parallax::sa::baker
                 {
                     std::ranges::move(Cut(area), std::back_inserter(cells));
                 }
-                Stitch(cells);
 
+                const CornersOnLines lines = FindCornersOnLines(cells);
                 std::vector<std::vector<Vec3>> triangles(cells.size());
-                workers_.ForEach(cells.size(), [&](std::size_t i) { triangles[i] = TrianglesOf(cells[i]); });
+                workers_.ForEach(cells.size(), [&](std::size_t i)
+                {
+                    const std::vector<Vec3> corners = TrianglesOf(cells[i]);
+                    for (std::size_t j = 0; j < corners.size(); j += 3)
+                    {
+                        AddWithAllCorners({corners[j], corners[j + 1], corners[j + 2]}, lines, triangles[i]);
+                    }
+                });
 
                 // Shared corners get one height.
                 bake::Mesh mesh;
@@ -641,13 +657,13 @@ namespace parallax::sa::baker
                 { return std::fabs(slopeX * point.x + slopeY * point.y - point.z) <= settings_.tolerance; });
             }
 
-            // Neighboring squares get the same corners along their common sides. Without that the sides would open where
-            // the heights change.
-            void Stitch(std::vector<Area>& cells) const
+            // The corners of the cells on the lines between the squares, in millimeters: for each line its corners in order.
+            using CornersOnLines = std::array<std::unordered_map<std::int64_t, std::vector<std::int64_t>>, 2>; // by x and by y
+
+            CornersOnLines FindCornersOnLines(const std::vector<Area>& cells) const
             {
                 const std::int64_t step = std::llround(settings_.smallest * 1000.0f);
-                using Corners = std::unordered_map<std::int64_t, std::vector<std::int64_t>>;
-                std::array<Corners, 2> onLines; // by x and by y
+                CornersOnLines lines;
                 for (const Area& cell : cells)
                 {
                     for (const auto& path : cell.Paths())
@@ -656,16 +672,16 @@ namespace parallax::sa::baker
                         {
                             if (point.x % step == 0)
                             {
-                                onLines[0][point.x].push_back(point.y);
+                                lines[0][point.x].push_back(point.y);
                             }
                             if (point.y % step == 0)
                             {
-                                onLines[1][point.y].push_back(point.x);
+                                lines[1][point.y].push_back(point.x);
                             }
                         }
                     }
                 }
-                for (Corners& corners : onLines)
+                for (auto& corners : lines)
                 {
                     for (auto& [line, places] : corners)
                     {
@@ -674,40 +690,58 @@ namespace parallax::sa::baker
                         places.erase(same.begin(), same.end());
                     }
                 }
-                workers_.ForEach(cells.size(), [&](std::size_t i)
+                return lines;
+            }
+
+            // Neighboring squares get the same corners along their common sides. Without that the sides would open where
+            // the heights change.
+            static void AddWithAllCorners(const Shape& shape, const CornersOnLines& lines, std::vector<Vec3>& triangles)
+            {
+                for (std::size_t i = 0; i < shape.size(); ++i)
                 {
-                    for (auto& path : cells[i].Paths())
+                    const Vec3& a = shape[i];
+                    const Vec3& b = shape[(i + 1) % 3];
+                    const Vec3& c = shape[(i + 2) % 3];
+                    if (const auto corner = CornerBetween(a, b, lines))
                     {
-                        std::remove_reference_t<decltype(path)> more;
-                        for (std::size_t j = 0; j < path.size(); ++j)
-                        {
-                            const auto a = path[j];
-                            const auto b = path[(j + 1) % path.size()];
-                            more.push_back(a);
-                            const bool isUpright = a.x == b.x && a.x % step == 0;
-                            const bool isLevel = a.y == b.y && a.y % step == 0;
-                            if (!isUpright && !isLevel)
-                            {
-                                continue;
-                            }
-                            const std::int64_t from = isUpright ? a.y : a.x;
-                            const std::int64_t to = isUpright ? b.y : b.x;
-                            const std::vector<std::int64_t>& places = isUpright ? onLines[0].at(a.x) : onLines[1].at(a.y);
-                            const auto first = std::ranges::upper_bound(places, std::min(from, to));
-                            const auto last = std::ranges::lower_bound(places, std::max(from, to));
-                            std::vector<std::int64_t> between(first, std::max(first, last));
-                            if (from > to)
-                            {
-                                std::ranges::reverse(between);
-                            }
-                            for (const std::int64_t place : between)
-                            {
-                                more.push_back(isUpright ? decltype(a)(a.x, place) : decltype(a)(place, a.y));
-                            }
-                        }
-                        path = std::move(more);
+                        AddWithAllCorners({a, *corner, c}, lines, triangles);
+                        AddWithAllCorners({*corner, b, c}, lines, triangles);
+                        return;
                     }
-                });
+                }
+                triangles.insert(triangles.end(), shape.begin(), shape.end());
+            }
+
+            static std::optional<Vec3> CornerBetween(const Vec3& a, const Vec3& b, const CornersOnLines& lines)
+            {
+                const auto round = [](float value) { return static_cast<std::int64_t>(std::llround(value * 1000.0f)); };
+                const auto find = [&](std::int64_t line, std::int64_t from, std::int64_t to,
+                                      const auto& corners) -> std::optional<float>
+                {
+                    const auto found = corners.find(line);
+                    if (found == corners.end())
+                    {
+                        return std::nullopt;
+                    }
+                    const auto first = std::ranges::upper_bound(found->second, std::min(from, to));
+                    const auto last = std::ranges::lower_bound(found->second, std::max(from, to));
+                    if (first >= last)
+                    {
+                        return std::nullopt;
+                    }
+                    return static_cast<float>(first[(last - first) / 2]) / 1000.0f;
+                };
+                if (round(a.x) == round(b.x))
+                {
+                    const auto y = find(round(a.x), round(a.y), round(b.y), lines[0]);
+                    return y ? std::optional(Vec3{a.x, *y, 0.0f}) : std::nullopt;
+                }
+                if (round(a.y) == round(b.y))
+                {
+                    const auto x = find(round(a.y), round(a.x), round(b.x), lines[1]);
+                    return x ? std::optional(Vec3{*x, a.y, 0.0f}) : std::nullopt;
+                }
+                return std::nullopt;
             }
 
             // The triangles of a cell. If they can't be found at once, those of its quarters.
@@ -882,10 +916,10 @@ namespace parallax::sa::baker
                     {
                         return;
                     }
-                    // Stretches overlap a little, except at the mouth of a tunnel, where a road ends straight.
+                    // Stretches overlap a little. In the mouth of a tunnel a road ends straight.
                     const bool fromTunnel = first > 0 && line.isTunnel[first - 1] != 0;
                     const bool intoTunnel = end < count && line.isTunnel[end] != 0;
-                    const Stretch stretch{&line, fromTunnel ? first : before(first, 2), intoTunnel ? end : after(end, 2)};
+                    const Stretch stretch{&line, before(first, 2), after(end, 2)};
                     if (stretch.end - stretch.first < 2)
                     {
                         return;
@@ -906,8 +940,8 @@ namespace parallax::sa::baker
                     Work& work = works.emplace_back();
                     work.key = {isStub ? RoadKind::Road : line.kind, sheets[first]};
                     work.pieces.push_back({std::move(area)});
-                    work.points.assign(line.points.begin() + static_cast<std::ptrdiff_t>(fromTunnel ? first : before(first, 8)),
-                                       line.points.begin() + static_cast<std::ptrdiff_t>(intoTunnel ? end : after(end, 8)));
+                    work.points.assign(line.points.begin() + static_cast<std::ptrdiff_t>(before(first, fromTunnel ? 2 : 8)),
+                                       line.points.begin() + static_cast<std::ptrdiff_t>(after(end, intoTunnel ? 2 : 8)));
                     if (line.kind != RoadKind::Highway)
                     {
                         return;
@@ -1003,7 +1037,22 @@ namespace parallax::sa::baker
             // Higher ones take the place of lower ones where they meet at the same height.
             static int Rank(RoadKind kind)
             {
-                return kind == RoadKind::Highway ? 2 : kind == RoadKind::Road ? 1 : kind == RoadKind::Dirt ? 0 : -1;
+                switch (kind)
+                {
+                case RoadKind::Highway:
+                    return 4;
+                case RoadKind::Road:
+                    return 3;
+                case RoadKind::Dirt:
+                    return 2;
+                case RoadKind::Walk:
+                    return 1;
+                case RoadKind::Path:
+                    return 0;
+                case RoadKind::Rail:
+                    break;
+                }
+                return -1;
             }
 
             static Sheet MakeSheet(const SheetKey& key, const SheetDraft& draft, const Rectangle& window)
@@ -1103,7 +1152,7 @@ namespace parallax::sa::baker
             {
                 for (auto& [key, sheet] : sheets_)
                 {
-                    if (key.first != RoadKind::Road && key.first != RoadKind::Dirt)
+                    if (key.first == RoadKind::Highway || key.first == RoadKind::Rail)
                     {
                         continue;
                     }
@@ -1234,7 +1283,7 @@ namespace parallax::sa::baker
                 }
             }
 
-            // The edge leaves out the places where other roads join the highway.
+            // The edge leaves out the places where other roads join the highway, but not the paths beside it.
             Area EdgeOf(const SheetKey& key, const Sheet& sheet) const
             {
                 constexpr float kWidth = 1.2f;
@@ -1242,7 +1291,7 @@ namespace parallax::sa::baker
                 std::vector<Area> joined;
                 for (const auto& [otherKey, other] : sheets_)
                 {
-                    if (otherKey != key && Rank(otherKey.first) >= 0)
+                    if (otherKey != key && Rank(otherKey.first) >= Rank(RoadKind::Dirt))
                     {
                         joined.push_back(Overlap(edge, *sheet.points, other));
                     }

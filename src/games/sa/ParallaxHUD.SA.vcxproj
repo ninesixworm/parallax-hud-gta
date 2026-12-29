@@ -87,7 +87,7 @@
     </ClCompile>
     <Link>
       <GenerateDebugInformation>true</GenerateDebugInformation>
-      <AdditionalDependencies>Plugin_d.lib;d3d9.lib;d3dx9.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalDependencies>Plugin_d.lib;d3d9.lib;d3dx9.lib;windowscodecs.lib;%(AdditionalDependencies)</AdditionalDependencies>
     </Link>
   </ItemDefinitionGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)'=='Release'">
@@ -104,7 +104,7 @@
       <EnableCOMDATFolding>true</EnableCOMDATFolding>
       <OptimizeReferences>true</OptimizeReferences>
       <LinkTimeCodeGeneration>UseLinkTimeCodeGeneration</LinkTimeCodeGeneration>
-      <AdditionalDependencies>Plugin.lib;d3d9.lib;d3dx9.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalDependencies>Plugin.lib;d3d9.lib;d3dx9.lib;windowscodecs.lib;%(AdditionalDependencies)</AdditionalDependencies>
     </Link>
   </ItemDefinitionGroup>
   <ItemGroup>
@@ -160,6 +160,10 @@
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
       <ForcedIncludeFiles />
     </ClCompile>
+    <ClCompile Include="..\..\core\render\PngFile.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <ForcedIncludeFiles />
+    </ClCompile>
     <ClCompile Include="..\..\core\render\StbImplementation.cpp">
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
       <ForcedIncludeFiles />
@@ -181,6 +185,7 @@
     <ClCompile Include="LoadScreen.cpp" />
     <ClCompile Include="Main.cpp" />
     <ClCompile Include="map\Blips.cpp" />
+    <ClCompile Include="map\BugReport.cpp" />
     <ClCompile Include="map\Districts.cpp" />
     <ClCompile Include="map\Fog.cpp" />
     <ClCompile Include="map\GameInfo.cpp" />
@@ -236,6 +241,7 @@
     <ClInclude Include="..\..\core\render\Image.h" />
     <ClInclude Include="..\..\core\render\Painter.h" />
     <ClInclude Include="..\..\core\render\Pixels.h" />
+    <ClInclude Include="..\..\core\render\PngFile.h" />
     <ClInclude Include="..\..\core\Version.h" />
     <ClInclude Include="Brightness.h" />
     <ClInclude Include="ControlsTab.h" />
@@ -254,6 +260,7 @@
     <ClInclude Include="Icons.h" />
     <ClInclude Include="LoadScreen.h" />
     <ClInclude Include="map\Blips.h" />
+    <ClInclude Include="map\BugReport.h" />
     <ClInclude Include="map\Districts.h" />
     <ClInclude Include="map\Fog.h" />
     <ClInclude Include="map\GameInfo.h" />

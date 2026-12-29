@@ -164,7 +164,7 @@ namespace parallax::sa::baker
                 std::vector<std::pair<std::uint32_t, std::uint32_t>> owners; // the line of each point, and its number there
                 for (std::uint32_t line = 0; line < lines_.size(); ++line)
                 {
-                    if (lines_[line].kind != RoadKind::Rail)
+                    if (lines_[line].kind != RoadKind::Rail && !IsForPeople(lines_[line].kind))
                     {
                         for (std::uint32_t i = 0; i < lines_[line].Size(); ++i)
                         {

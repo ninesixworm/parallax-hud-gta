@@ -4,6 +4,8 @@
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <functional>
+#include <map>
 #include <numbers>
 #include <string_view>
 #include <utility>
@@ -28,6 +30,8 @@ namespace parallax::sa::baker
             kGlass = 32,  // glass, lights and signs, on walls that are no house
             kStrong = 64, // concrete, brick and steel, on walls that are no house either
             kAdvertisement = 128,
+            kDense = 256, // see-through, but only here and there
+            kFaint = 512, // almost nothing but holes
         };
 
         std::uint16_t TraitsOf(const WorldTexture& texture)
@@ -48,7 +52,9 @@ namespace parallax::sa::baker
                 R"(sexsign|gassign|motelsign|laconca01|carparksign|cluckbell01_law|gangsign|dirtringtex1|planks01$)");
             const std::string_view name = texture.name;
             return static_cast<std::uint16_t>(
-                (texture.hasHoles && texture.opacity < 0.9f ? kSeeThrough : 0) | (IsPatternOfBars(name) ? kBars : 0) |
+                (texture.hasHoles && texture.opacity < 0.9f ? kSeeThrough : 0) |
+                (texture.opacity >= 0.6f ? kDense : 0) | (texture.opacity < 0.3f ? kFaint : 0) |
+                (IsPatternOfBars(name) ? kBars : 0) |
                 (fence.IsIn(name) ? kFence : 0) | (window.IsIn(name) ? kWindow : 0) | (steel.IsIn(name) ? kSteel : 0) |
                 (glass.IsIn(name) ? kGlass : 0) | (strong.IsIn(name) ? kStrong : 0) |
                 (advertisement.IsIn(name) ? kAdvertisement : 0));
@@ -64,17 +70,19 @@ namespace parallax::sa::baker
             bool isFence;
             bool isRoadSign;
             bool isPath; // the wooden ways on Mount Chiliad
+            bool isNoWall; // the hull of a ship, and the letters on the hill
 
             explicit ObjectTraits(std::string_view name)
             {
                 static const Pattern structure(
                     R"(bridg|brig_|brig\d|_brig|brij|railbri|ggbr|flyover|viaduct|freeway|hiway|hway|junction|bigjunct|)"
-                    R"(road|_rd|tunnel|trainline|railway|pylon|support|river|stormd|dam|grnd|ground|landbit|land_|_land)");
+                    R"(road|_rd|tunnel|trainline|railway|pylon|support|river|stormd|dam|gr?nd|ground|landbit|land_|_land)");
                 static const Pattern tree(R"((?<!s)tree|palm(?!os|cst)|bush|_fern|hedge)");
                 static const Pattern board(R"(billbrd|billboard|bboardsign|addboard|mallsigns|gassign|gassgn)");
                 static const Pattern tall(R"(brig|brij|support|arch|tower|tun|jetty|pier)");
                 static const Pattern fence(R"(fence|fnce|fenc\d|_fnc)");
                 static const Pattern roadSign(R"(roadsign|rdsign|runsign)");
+                static const Pattern noWall(R"(hull|carrier|_ship|shipbits|^freight_sfw|vinesign)");
                 isStructure = structure.IsIn(name);
                 isTree = tree.IsIn(name);
                 isBoard = board.IsIn(name);
@@ -82,6 +90,7 @@ namespace parallax::sa::baker
                 isFence = fence.IsIn(name);
                 isRoadSign = roadSign.IsIn(name);
                 isPath = name.contains("mountwalk");
+                isNoWall = noWall.IsIn(name);
             }
         };
 
@@ -97,7 +106,9 @@ namespace parallax::sa::baker
             float seeThrough = 0.0f;
             float bars = 0.0f;
             float fence = 0.0f;
+            float windows = 0.0f; // and doors
             float awayFromGround = 0.0f; // the share of its corners that are not close to the ground
+            float step = 0.0f; // how high its walls are above their own foot, on average: a wall on a hill is no higher
             float top = 0.0f;
             float bottom = 0.0f;
             float height = 0.0f; // from its bottom to its top
@@ -119,6 +130,7 @@ namespace parallax::sa::baker
                 faces_.clear();
                 const WorldObject& info = world_.objects[object];
                 float groundArea = 0.0f;
+                float deckArea = 0.0f;
                 float area = 0.0f;
                 partOf.assign(info.faceCount, Parts::kNone);
                 for (std::uint32_t face = info.firstFace; face < info.firstFace + info.faceCount; ++face)
@@ -128,6 +140,7 @@ namespace parallax::sa::baker
                     if (ground_.faces[face] != 0)
                     {
                         groundArea += own;
+                        deckArea += (ground_.faces[face] & Ground::kDeck) != 0 ? own : 0.0f;
                     }
                     else if (world_.TextureAt(face).surface != Surface::Nothing && own > 1e-4f)
                     {
@@ -139,9 +152,17 @@ namespace parallax::sa::baker
                     return {};
                 }
                 isMostlyGround_ = groundArea > 0.35f * area;
+                carriesRoad_ = deckArea > 100.0f && deckArea > 0.1f * area;
+                const ObjectTraits traits(info.name);
                 Connect();
                 Measure();
-                Decide(ObjectTraits(info.name));
+                FindRoofs(traits);
+                if (SplitWalls())
+                {
+                    Measure();
+                    FindRoofs(traits);
+                }
+                Decide(traits);
                 for (std::size_t i = 0; i < faces_.size(); ++i)
                 {
                     partOf[faces_[i] - info.firstFace] = numbers_[i];
@@ -150,24 +171,31 @@ namespace parallax::sa::baker
             }
 
         private:
-            // Faces that share a corner belong together.
+            // Whether a face is a sheet with holes, and no wall with windows.
+            bool IsSheet(std::uint32_t face) const
+            {
+                return (textures_[world_.textureOf[face]] & (kSeeThrough | kWindow)) == kSeeThrough;
+            }
+
+            // Faces that share a corner belong together, but a fence is no part of the wall that it stands on.
             void Connect()
             {
                 struct Corner
                 {
-                    std::array<int, 3> place;
+                    std::array<int, 4> place; // and whether it belongs to a sheet
                     std::uint32_t number;
                 };
                 std::vector<Corner> corners;
                 corners.reserve(faces_.size() * 3);
                 for (const std::uint32_t face : faces_)
                 {
+                    const int isSheet = IsSheet(face) ? 1 : 0;
                     for (const std::uint32_t corner : world_.faces[face])
                     {
                         const Vec3& at = world_.corners[corner];
                         const auto round = [](float value) { return static_cast<int>(std::lround(value * 16.0f)); };
                         const auto number = static_cast<std::uint32_t>(corners.size() / 3);
-                        corners.push_back({{round(at.x), round(at.y), round(at.z)}, number});
+                        corners.push_back({{round(at.x), round(at.y), round(at.z), isSheet}, number});
                     }
                 }
                 std::ranges::sort(corners, {}, &Corner::place);
@@ -198,6 +226,7 @@ namespace parallax::sa::baker
                     part.high = {-kFar, -kFar, -kFar};
                 }
                 std::vector<std::vector<float>> groundHeights(parts_.size());
+                std::vector<float> standing(parts_.size()); // the area of the faces that count for Facts::step
                 for (std::size_t i = 0; i < faces_.size(); ++i)
                 {
                     const std::uint32_t face = faces_[i];
@@ -222,6 +251,11 @@ namespace parallax::sa::baker
                         over += (corner.z - height) / 3.0f;
                         facts.awayFromGround += corner.z - height < -1.3f || corner.z - height > 2.6f ? 1.0f : 0.0f;
                     }
+                    if (std::fabs(up) < 0.7f)
+                    {
+                        facts.step += area * HeightOf(triangle, across);
+                        standing[numbers_[i]] += area;
+                    }
                     facts.level += up > 0.55f ? area : 0.0f;
                     facts.wall += std::fabs(up) < 0.4f ? area : 0.0f;
                     facts.roof += up > 0.35f && over > 2.4f ? area : 0.0f;
@@ -231,6 +265,7 @@ namespace parallax::sa::baker
                     facts.seeThrough += (traits & kSeeThrough) != 0 && (traits & kWindow) == 0 ? area : 0.0f;
                     facts.bars += (traits & kSeeThrough) != 0 && (traits & kBars) != 0 ? area : 0.0f;
                     facts.fence += (traits & kFence) != 0 ? area : 0.0f;
+                    facts.windows += (traits & kWindow) != 0 ? area : 0.0f;
                     if (area >= facts.mostArea)
                     {
                         facts.mostArea = area;
@@ -241,11 +276,16 @@ namespace parallax::sa::baker
                 {
                     Part& part = parts_[i];
                     Facts& facts = facts_[i];
-                    for (float* share :
-                         {&facts.natural, &facts.water, &facts.building, &facts.seeThrough, &facts.bars, &facts.fence})
+                    if (part.area == 0.0f)
+                    {
+                        continue; // all of its faces went to other parts
+                    }
+                    for (float* share : {&facts.natural, &facts.water, &facts.building, &facts.seeThrough, &facts.bars,
+                                         &facts.fence, &facts.windows})
                     {
                         *share /= std::max(part.area, 1e-6f);
                     }
+                    facts.step /= std::max(standing[i], 1e-6f);
                     std::vector<float>& heights = groundHeights[i];
                     facts.awayFromGround /= static_cast<float>(heights.size());
                     const auto middle = heights.begin() + static_cast<std::ptrdiff_t>(heights.size() / 2);
@@ -255,6 +295,20 @@ namespace parallax::sa::baker
                     facts.height = part.high.z - part.low.z;
                 }
                 MeasureFootprints();
+            }
+
+            // How high an upright or steep triangle is where it is the highest, whether it runs uphill or not. A wall usually
+            // consists of pairs of triangles, and each of them is as high as the wall.
+            static float HeightOf(const Triangle& triangle, const Vec3& across)
+            {
+                const float flat = std::hypot(across.x, across.y);
+                if (flat < 1e-6f)
+                {
+                    return 0.0f;
+                }
+                const Vec3 along{-across.y / flat, across.x / flat, 0.0f};
+                const auto [least, most] = std::minmax({Dot(along, triangle.a), Dot(along, triangle.b), Dot(along, triangle.c)});
+                return flat / std::max(most - least, 0.01f);
             }
 
             // The smallest rectangle around each part, seen from above.
@@ -308,109 +362,207 @@ namespace parallax::sa::baker
                 return (textures_[part.texture] & trait) != 0;
             }
 
-            // The rules, from the general to the special. The later ones correct the earlier.
-            void Decide(const ObjectTraits& object)
+            // The first guess for each part, and which of them are roofs or walls without one.
+            void FindRoofs(const ObjectTraits& object)
             {
-                const std::size_t count = parts_.size();
-                std::vector<bool> isBare(count); // walls without a roof
-                std::vector<std::size_t> roofs;
-                for (std::size_t i = 0; i < count; ++i)
+                isBare_.assign(parts_.size(), false);
+                roofs_.clear();
+                for (std::size_t i = 0; i < parts_.size(); ++i)
                 {
                     parts_[i].kind = FirstGuess(parts_[i], facts_[i], object);
                     const Facts& facts = facts_[i];
-                    if (parts_[i].kind == Kind::House)
+                    if (parts_[i].kind == Kind::House && !IsSmall(parts_[i], facts))
                     {
-                        isBare[i] = facts.roof < 4.0f || (Thickness(facts) < 0.8f && facts.height < 6.0f &&
-                                                          facts.level < 0.3f * facts.wall);
-                        if (facts.roof >= 8.0f && !isBare[i])
+                        // The top of a long wall is no roof either. A row of houses has more of it.
+                        const float top = std::min(facts.roof, facts.level);
+                        const bool isLongWall = facts.windows < 0.03f && top < 0.08f * parts_[i].width * parts_[i].length &&
+                                                (top < 0.18f * facts.wall || object.isStructure);
+                        isBare_[i] = facts.roof < 4.0f || isLongWall ||
+                                     (Thickness(facts) < 0.8f && facts.height < 6.0f && facts.level < 0.3f * facts.wall);
+                        if (facts.roof >= 8.0f && !isBare_[i])
                         {
-                            roofs.push_back(i);
+                            roofs_.push_back(i);
                         }
                     }
                 }
+            }
 
-                for (std::size_t i = 0; i < count; ++i)
+            // The wall around a yard can run into the walls of a house. What stands under a roof becomes a part of its own.
+            // True if there was something to do.
+            bool SplitWalls()
+            {
+                std::map<std::pair<std::uint32_t, std::size_t>, std::uint32_t> pieces; // by the part and the roof
+                for (std::size_t i = 0; i < faces_.size(); ++i)
+                {
+                    const std::uint32_t number = numbers_[i];
+                    if (!isBare_[number] || IsUnder(parts_[number], roofs_))
+                    {
+                        continue;
+                    }
+                    const Triangle face = world_.At(faces_[i]);
+                    const auto roof =
+                        std::ranges::find_if(roofs_, [&](std::size_t other) { return IsUnder(face, parts_[other]); });
+                    if (roof != roofs_.end())
+                    {
+                        const auto next = static_cast<std::uint32_t>(parts_.size() + pieces.size());
+                        numbers_[i] = pieces.try_emplace({number, *roof}, next).first->second;
+                    }
+                }
+                if (pieces.empty())
+                {
+                    return false;
+                }
+                parts_.assign(parts_.size() + pieces.size(), Part{});
+                facts_.assign(parts_.size(), Facts{});
+                return true;
+            }
+
+            static bool IsUnder(const Triangle& face, const Part& roof)
+            {
+                constexpr float kEdge = 0.6f;
+                constexpr float kAbove = 1.5f; // the edge of a wall around the roof
+                return std::ranges::all_of(std::array{face.a, face.b, face.c}, [&](const Vec3& corner)
+                {
+                    return corner.x > roof.low.x - kEdge && corner.x < roof.high.x + kEdge && corner.y > roof.low.y - kEdge &&
+                           corner.y < roof.high.y + kEdge && corner.z < roof.high.z + kAbove;
+                });
+            }
+
+            // The rules, from the general to the special. The later ones correct the earlier.
+            void Decide(const ObjectTraits& object)
+            {
+                for (std::size_t i = 0; i < parts_.size(); ++i)
                 {
                     Part& part = parts_[i];
-                    const Facts& facts = facts_[i];
-                    Kind& kind = part.kind;
-                    const auto isBuilt = [&kind] { return kind == Kind::House || kind == Kind::Concrete || kind == Kind::Steel; };
-
-                    // Walls that stand alone are a fence when they are low and concrete when they are high.
-                    const bool isCovered = isBare[i] && IsUnder(part, roofs);
-                    if (isBare[i] && !isCovered)
+                    const bool isCovered = isBare_[i] && IsUnder(part, roofs_);
+                    if (facts_[i].seeThrough > 0.5f && part.kind != Kind::Water)
                     {
-                        if (facts.height < 6.0f && Thickness(facts) < 0.8f)
-                        {
-                            kind = Kind::Nothing;
-                        }
-                        if (facts.height >= 6.0f && HasTrait(part, kStrong))
-                        {
-                            kind = Kind::Concrete;
-                        }
-                        if (HasTrait(part, kGlass))
-                        {
-                            kind = Kind::Nothing;
-                        }
+                        DecideSheet(part, facts_[i], object, isCovered);
                     }
-                    if (kind == Kind::House && part.area < 2.0f * part.length && part.length > 22.0f && facts.height < 9.0f)
+                    else if (part.kind != Kind::Nothing)
                     {
-                        kind = Kind::Nothing; // cables and gutters
+                        DecideSolid(part, facts_[i], object, isBare_[i] && !isCovered, HoldsRoof(i, roofs_));
                     }
-
-                    // Walls with holes for windows go all around a house; other things with holes are bars or fences.
-                    const bool goesAround = isCovered && facts.wall > 0.62f * 2.0f * (part.width + part.length) * facts.height &&
-                                            facts.height > 2.2f && part.width > 2.5f && facts.bars < 0.4f;
-                    if (facts.seeThrough > 0.5f && kind != Kind::Water && !(goesAround && kind == Kind::House))
+                    // Smaller than a line of the map from any distance: also the kerbs along the streets.
+                    const bool isKerb = facts_[i].step < 0.5f && part.area < part.length;
+                    if (part.isDetail && (part.Size() < 1.0f || part.area < 0.5f || isKerb))
                     {
-                        kind = facts.bars > 0.4f ? Kind::Bars : Kind::Nothing;
-                    }
-                    if (facts.fence > 0.6f && facts.height < 8.0f && facts.bars < 0.4f && !goesAround)
-                    {
-                        kind = Kind::Nothing;
-                    }
-
-                    // A thin wall is no house either, unless a roof rests on it.
-                    bool isHeld = false;
-                    if (kind == Kind::House && part.width < 0.8f && facts.height < 14.0f)
-                    {
-                        isHeld = facts.height > 1.8f && HoldsRoof(i, roofs);
-                        kind = isHeld ? kind : Kind::Nothing;
-                    }
-                    if (object.isTree && kind == Kind::House)
-                    {
-                        kind = Kind::Nothing;
-                    }
-
-                    // Advertisements would hang in the air without their posts, which are too thin for the map.
-                    if (isBuilt() && part.width < 3.0f && (HasTrait(part, kAdvertisement) || object.isBoard) &&
-                        facts.bottom > 1.5f)
-                    {
-                        kind = Kind::Nothing;
-                    }
-                    // Garden walls and dividers of roads are thinner than a line of the map.
-                    const bool isLowWall = facts.awayFromGround < 0.2f && facts.level < 0.3f * facts.wall && part.length > 5.0f &&
-                                           facts.roof < std::max(4.0f, 0.06f * facts.wall) && !object.isTall;
-                    if ((kind == Kind::House || kind == Kind::Concrete) && isLowWall && !isHeld &&
-                        !(isCovered && facts.height > 2.2f && part.width > 2.5f))
-                    {
-                        kind = Kind::Nothing;
-                    }
-                    if ((isBuilt() || kind == Kind::Bars) && object.isFence && facts.height < 9.0f &&
-                        facts.level < 0.5f * facts.wall + 5.0f)
-                    {
-                        kind = Kind::Nothing;
-                    }
-                    // Boards over the roads, and thin sheets that only borrow the texture of the ground.
-                    if (object.isRoadSign || (kind == Kind::Rock && part.width < 1.2f && facts.bottom > 0.8f))
-                    {
-                        kind = Kind::Nothing;
-                    }
-                    if (object.isPath && kind == Kind::House)
-                    {
-                        kind = Kind::Concrete;
+                        part.kind = Kind::Nothing;
                     }
                 }
+                JoinWalls();
+            }
+
+            // The walls of a terminal and a long quay consist of several parts with one texture. The largest of them tells
+            // what they are.
+            void JoinWalls()
+            {
+                const auto touch = [](const Part& a, const Part& b)
+                {
+                    constexpr float kGap = 0.5f;
+                    return a.low.x < b.high.x + kGap && b.low.x < a.high.x + kGap && a.low.y < b.high.y + kGap &&
+                           b.low.y < a.high.y + kGap && a.low.z < b.high.z + kGap && b.low.z < a.high.z + kGap;
+                };
+                std::vector<Part*> walls;
+                for (Part& part : parts_)
+                {
+                    if ((part.kind == Kind::House || part.kind == Kind::Concrete) && !part.isDetail)
+                    {
+                        walls.push_back(&part);
+                    }
+                }
+                std::ranges::stable_sort(walls, std::greater<>(), &Part::area);
+                for (std::size_t i = 1; i < walls.size(); ++i)
+                {
+                    const auto isSame = [&](const Part* other)
+                    { return other->texture == walls[i]->texture && touch(*other, *walls[i]); };
+                    const auto end = walls.begin() + static_cast<std::ptrdiff_t>(i);
+                    const auto larger = std::ranges::find_if(walls.begin(), end, isSame);
+                    if (larger != end)
+                    {
+                        walls[i]->kind = (*larger)->kind;
+                    }
+                }
+            }
+
+            // Sheets with holes: the walls of a house with holes for its windows, bars, or a fence.
+            void DecideSheet(Part& part, const Facts& facts, const ObjectTraits& object, bool isCovered) const
+            {
+                const bool isBars = facts.bars > 0.4f;
+                const bool goesAround = isCovered && facts.wall > 0.62f * 2.0f * (part.width + part.length) * facts.height &&
+                                        facts.height > 2.2f && part.width > 2.5f && !isBars;
+                if (goesAround && part.kind == Kind::House)
+                {
+                    return;
+                }
+                // Where grass changes into rock, a sheet with holes lies over both. Others are skid marks and painted lines.
+                const bool isMark = facts.level > 0.8f * part.area && (facts.top < 1.0f || HasTrait(part, kFaint));
+                if (object.isTree || facts.natural > 0.5f || isMark)
+                {
+                    part.kind = Kind::Nothing;
+                    return;
+                }
+                constexpr float kTall = 8.0f; // no fence is that high
+                const bool isTall = facts.height > kTall && facts.step > kTall / 2.0f;
+                if (isTall && !isBars && HasTrait(part, kDense))
+                {
+                    part.kind = Kind::House; // the nets around a building site
+                    return;
+                }
+                part.kind = Kind::Bars;
+                part.isDetail = !isBars && !isTall;
+            }
+
+            // `isAlone` is true for walls without any roof.
+            void DecideSolid(Part& part, const Facts& facts, const ObjectTraits& object, bool isAlone, bool holdsRoof) const
+            {
+                Kind& kind = part.kind;
+                const auto isBuilt = [&kind] { return kind == Kind::House || kind == Kind::Concrete || kind == Kind::Steel; };
+                const bool isCable = kind == Kind::House && part.area < 2.0f * part.length && part.length > 22.0f &&
+                                     facts.height < 9.0f;
+                const bool isBoard = kind == Kind::Rock && part.width < 1.2f && facts.bottom > 0.8f;
+                if (isCable || isBoard || (object.isTree && kind == Kind::House))
+                {
+                    kind = Kind::Nothing;
+                    return;
+                }
+                if (!isBuilt())
+                {
+                    return;
+                }
+                if (object.isPath && kind == Kind::House)
+                {
+                    kind = Kind::Concrete;
+                }
+
+                // A roof would hang in the air without what holds it.
+                holdsRoof = holdsRoof && facts.height > 1.8f;
+                if (holdsRoof && (IsPost(part, facts) || part.width < 0.8f))
+                {
+                    return;
+                }
+
+                // Walls that stand alone: dams, quays, the sides of canals. The low ones are garden walls, and those above
+                // the ground are facades that the game puts onto a house of another object.
+                constexpr float kLowWall = 2.5f;
+                constexpr float kOnGround = 1.5f;
+                const bool isWall = facts.level < 0.3f * facts.wall && !IsPost(part, facts);
+                const bool isHighWall = isWall && facts.step >= kLowWall && facts.bottom < kOnGround;
+                const bool hasSigns = isAlone && HasTrait(part, kGlass);
+                if (isAlone && isWall && facts.bottom < kOnGround && !hasSigns && !HasTrait(part, kWindow) && !object.isNoWall)
+                {
+                    kind = kind == Kind::House ? Kind::Concrete : kind;
+                }
+                const bool isThin = (isAlone && facts.height < 6.0f && Thickness(facts) < 0.8f) ||
+                                    (kind != Kind::Steel && part.width < 0.8f && facts.height < 14.0f);
+                const bool isLow = facts.awayFromGround < 0.2f && isWall && part.length > 5.0f && !object.isTall &&
+                                   facts.roof < std::max(4.0f, 0.06f * facts.wall);
+                const bool isSign = part.width < 3.0f && facts.bottom > kOnGround &&
+                                    (HasTrait(part, kAdvertisement) || object.isBoard);
+                const bool isFence = (facts.fence > 0.6f && facts.height < 8.0f) ||
+                                     (object.isFence && facts.height < 9.0f && facts.level < 0.5f * facts.wall + 5.0f);
+                part.isDetail = IsSmall(part, facts) || hasSigns || isSign || isFence || object.isRoadSign ||
+                                ((isThin || isLow) && !isHighWall);
             }
 
             // How thick a wall is, from the area of its top.
@@ -419,11 +571,26 @@ namespace parallax::sa::baker
                 return 2.0f * facts.height * facts.level / std::max(facts.wall, 0.1f);
             }
 
+            static bool IsPost(const Part& part, const Facts& facts)
+            {
+                return part.width < 1.3f && part.length < 2.6f && facts.height > 1.5f && facts.height < 24.0f;
+            }
+
+            static bool IsSmall(const Part& part, const Facts& facts)
+            {
+                const bool isTiny = part.area < 1.5f || (part.length < 2.4f && facts.height < 2.4f);
+                const bool isThin = part.width < 0.6f && facts.height < 4.2f && facts.step < 2.5f;
+                const bool isKerb = facts.height < 1.0f && part.width < 1.6f;
+                return isTiny || isThin || isKerb || IsPost(part, facts);
+            }
+
             Kind FirstGuess(const Part& part, const Facts& facts, const ObjectTraits& object) const
             {
                 Kind kind = Kind::House;
-                const bool hasRoof = facts.roof > 25.0f && facts.wall > 0.35f * facts.roof && facts.building > 0.45f;
-                if ((isMostlyGround_ || object.isStructure) && !hasRoof)
+                const bool isBridge = carriesRoad_ && facts.roof < 0.2f * facts.wall;
+                const bool hasRoof =
+                    facts.roof > 25.0f && facts.wall > 0.35f * facts.roof && facts.building > 0.45f && !isBridge;
+                if ((isMostlyGround_ || carriesRoad_ || object.isStructure) && !hasRoof)
                 {
                     kind = object.isStructure && HasTrait(part, kSteel) ? Kind::Steel : Kind::Concrete;
                 }
@@ -438,18 +605,16 @@ namespace parallax::sa::baker
                 const bool isLow = facts.top < 0.82f && facts.bottom > -4.0f && facts.roof < 4.0f;
                 if (isLow && kind != Kind::Rock && kind != Kind::Water)
                 {
-                    kind = facts.level > 25.0f ? Kind::Ground : Kind::Nothing;
+                    kind = facts.level > 25.0f && !IsSmall(part, facts) ? Kind::Ground : Kind::Nothing;
                 }
-                const bool isSmall = part.area < 1.5f || (part.length < 2.4f && facts.height < 2.4f);
-                const bool isPole = part.width < 1.3f && part.length < 2.6f && facts.height > 1.5f && facts.height < 24.0f;
-                const bool isThin = part.width < 0.6f && facts.height < 4.2f;
-                const bool isKerb = facts.height < 1.0f && part.width < 1.6f;
-                const bool isSmallRock = part.length < 3.0f || part.area < 6.0f;
-                if (kind == Kind::Rock ? isSmallRock : isSmall || isPole || isThin || isKerb)
+                // The slopes beside a sunken highway: plates of concrete on the ground.
+                const bool isSlope = facts.awayFromGround < 0.1f && facts.wall < 0.1f * part.area && part.area > 25.0f;
+                if (isSlope && kind == Kind::Concrete)
                 {
-                    kind = Kind::Nothing;
+                    kind = Kind::Ground;
                 }
-                return kind;
+                const bool isSmallRock = part.length < 3.0f || part.area < 6.0f;
+                return kind == Kind::Rock && isSmallRock ? Kind::Nothing : kind;
             }
 
             // Whether roofs of the same object cover a good part of a wall.
@@ -486,10 +651,13 @@ namespace parallax::sa::baker
             const std::vector<std::uint16_t>& textures_;
             std::uint32_t object_ = 0;
             bool isMostlyGround_ = false;
+            bool carriesRoad_ = false; // a bridge, whatever its name is
             std::vector<std::uint32_t> faces_;
             std::vector<std::uint32_t> numbers_; // of the part of each of these faces
             std::vector<Part> parts_;
             std::vector<Facts> facts_;
+            std::vector<bool> isBare_; // for each part: walls without a roof
+            std::vector<std::size_t> roofs_; // the numbers of parts
         };
     }
 

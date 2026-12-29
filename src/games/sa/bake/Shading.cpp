@@ -18,12 +18,14 @@ namespace parallax::sa::baker
     {
         Vec3 normal = Cross(triangle[1] - triangle[0], triangle[2] - triangle[0]);
         normal = normal * (1.0f / (Length(normal) + 1e-9f));
-        if (normal.z < -0.05f)
+        // The corners of a few roofs run the wrong way round. But a wall can lean outwards, such as the side of a ship.
+        constexpr float kRoof = 0.65f;
+        if (normal.z < -kRoof)
         {
             normal = normal * -1.0f;
         }
         // From a wall to a roof there is a soft step.
-        const float t = std::clamp((std::fabs(normal.z) - 0.30f) / 0.35f, 0.0f, 1.0f);
+        const float t = std::clamp((normal.z - 0.30f) / (kRoof - 0.30f), 0.0f, 1.0f);
         const float top = t * t * (3.0f - 2.0f * t);
         const float towardsSun = (normal.x * kSunX + normal.y * kSunY) / std::max(std::hypot(normal.x, normal.y), 1e-4f);
         const float wallLight = 0.83f + 0.155f * (towardsSun + 1.0f);

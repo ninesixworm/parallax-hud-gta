@@ -58,7 +58,7 @@ You need GTA San Andreas **1.0 US**. With any other version the mod stays off, a
    - **With an ASI loader only:** copy the contents of `modloader/ParallaxHUD` from the archive into the game's `scripts` folder.
 3. Start the game.
 
-**At the first start** the mod makes the 3D map from your game files, once and in the background. You can play meanwhile: a thin bar shows the progress, and the original map opens until the new one is ready. It takes from half a minute to a few minutes, and 112 MB on the disk.
+**At the first start** the mod makes the 3D map from your game files, once and in the background. You can play meanwhile: a thin bar shows the progress, and the original map opens until the new one is ready. It takes from half a minute to a few minutes, and 136 MB on the disk.
 
 **To update,** unpack the new version over the old one. Your own keys are kept. If the new version makes a better map, it is made again.
 
@@ -133,6 +133,10 @@ The mouse and the gamepad work in the pause menu and on the map.
 ## Roadmap
 
 See [docs/ROADMAP.md](docs/ROADMAP.md).
+
+## Author
+
+ParallaxHUD is made by **Ivan Fedorchuk**: [GitHub](https://github.com/anc1eeent) · [LibertyCity](https://libertycity.net/user/Ivan+Fedorchuk/)
 
 ## License
 

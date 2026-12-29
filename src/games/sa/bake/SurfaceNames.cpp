@@ -21,26 +21,24 @@ namespace parallax::sa::baker
         {
             static const std::vector<Rule> rules{
                 {Surface::Nothing, Pattern(
-                    R"(roadsign|redwood|_bark|telewire|powerline|^wire|cable(?!car)|tree|bush|leaf|leaves|foliage|)"
-                    R"(palm|fern|ivy|hedge(?!r)|(?<!forestfloor)branch|plant(?!er|.*floor)|flower|shadow|shad_|)"
-                    R"(corona|neon|glow|litter|rubbish|newspaper|bird|smoke|cloud|crackedground|roucghstone|cypress|)"
-                    R"(pinelo|elm_|_oak|cedar|weed|grass_dry_|txgrass|kbtree|^veg_|agave|fuzzy|skidmark|carpark_line|)"
-                    R"(dtcparklines|lacarparkmuckt|bunting|ahoodfence|compfence|neatwoodfence|fencewht|pinkfence|)"
-                    R"(poshfence|lasjmfence|fence_iron|upt_fence|a51_handrail|des_rails|fence_64|fencekb|ws_railing|)"
-                    R"(woodrails|handrail|glass_fence|pierfence|meshfence|griddyfence|vegasfence|_woodfence|)"
-                    R"(barnfence|graveydfence|plasfence|screenedfence)")},
+                    R"(roadsign|(?<!athe)redwood|_bark|telewire|powerline|^wire|cable(?!car)|tree|bush|leaf|leaves|foliage|)"
+                    R"(palm|fern|ivy|hedge(?!r)|(?<!forestfloor)(?<!ff)branch|plant(?!er|_tank|.*floor)|flower(?!bed)|)"
+                    R"((?<!^metpat)(?<!^metpat64)shadow|shad_|corona|neon|glow|litter|rubbish|newspaper|bird|smoke(?!d)|)"
+                    R"(cloud|crackedground|roucghstone|cypress|pinelo|elm_|_oak|cedar|weed|txgrass|kbtree|^veg_|agave|)"
+                    R"(fuzzy|skidmark|carpark_line|dtcparklines|lacarparkmuckt|bunting|hilltest2)")},
                 {Surface::Wall, Pattern(
                     R"(skywin|^trail_|was_scrpyd_(wall|fence|shack|baler)|scaffold|woodenscreen|capitol|fredwall|)"
-                    R"(dirtringtex|facmetal|asandockw|hngr|hangar(?!.*floor))")},
+                    R"(dirtringtex|facmetal|asandockw|hngr|hangar(?!.*floor)|dirtwall|)"
+                    R"(fence|handrail|railing|des_(wood)?rails|courtrail|metrail)")},
                 {Surface::Tarmac, Pattern(
-                    R"(snpdwargrn1|ws_whitestripe|^white$)")},
+                    R"(snpdwargrn1|snpedtest|rodeo3sjm|lombard_sfe$|ws_whitestripe|^white$|ws_bridgepave)")},
                 {Surface::Dirt, Pattern(
-                    R"(des_roadedge)")},
+                    R"(des_roadedge|grifnewtex1b|golf_gravel|mountroad|farmroad)")},
                 {Surface::Pavement, Pattern(
                     R"(tenniscourt|vgs_shopwall01|hseconcblend|aarprt8las|monobloc|driveway|smear_cement|stonesand|)"
-                    R"(concreteground|greyground|skategrnd|pier\d*_ground|walkway)")},
+                    R"(concreteground|greyground|skategrnd|pier\d*_ground|walkway|beachwalk|sidewgrass|macpath|indund_)")},
                 {Surface::Water, Pattern(
-                    R"((?<!brdwalk)water(?!tank|tower|proof|_cool)|swimpoolbtm|bevpool|fountain_w|^seabed$|jacuzzi)")},
+                    R"((?<!brdwalk)water(?!tank|tower|proof|_cool)|swimpoolbtm|bevpool|fountain_w|jacuzzi)")},
                 {Surface::Rail, Pattern(
                     R"(traintrax|railtrack|train_?track|tramline|traingravel|trackgravel|sleepers|rail(way)?_?trac)")},
                 {Surface::Roof, Pattern(
@@ -51,7 +49,7 @@ namespace parallax::sa::baker
                     R"(cos_hi|slipway|tardor|speedway|racetrack|helipad|heliconcrete|pit_|sjmcargr|tarm|wsc?arpark|)"
                     R"(_strip_|lacarpark)")},
                 {Surface::Sand, Pattern(
-                    R"((?<!paveb)sand(?!stone|y$)|beach|ripplsand|wetdryblend)")},
+                    R"((?<!paveb)sand(?!stone|y$)|beach|ripplsand|wetdryblend|^seabed$)")},
                 {Surface::Crop, Pattern(
                     R"(crop(?!lod)|corn_|wheat|farmfield|plough|mudcorner)")},
                 {Surface::Rock, Pattern(
@@ -59,15 +57,15 @@ namespace parallax::sa::baker
                     R"(stonesgrass|boulder|redclif|canyon|scree|stones256|desertstones|sw_stones|^stones|mountrock|)"
                     R"(rocky|geyser)")},
                 {Surface::Grass, Pattern(
-                    R"(brngrss|grifnew|sandstonemixb|sf_garden|sjmhoodlawn|hillpaw|grass|lawn|forestfloor|golf_|)"
+                    R"(brngrss|grifnew|sandstonemixb|sf_garden|sjmhoodlawn|sjmlahus28|hillpaw|grass|lawn|forestfloor|golf_|)"
                     R"(fairway|turf|green(?!house|glass|wall|wood|metal|paint|shop|build)|astro|yard(?!.*wall)|moss|)"
                     R"(field|football|baseball|pitch)")},
                 {Surface::Dirt, Pattern(
-                    R"(obhilltex|motocross|sfngrssdrt|quarryrd|dirt(?!y)|mud|earth|soil|scrub|gravel|)"
+                    R"(obhilltex|motocross|sfngrssdrt|quarryrd|dirt(?!y)|^dirty\d|mud|earth|soil|scrub|gravel|)"
                     R"(ground(?!.*wall)|grnd|clay|dusty?_|desgr|scrpyd|scrapyard|bow_church|farmtrack|trail(?!er)|)"
-                    R"(mounttrail|ashes|dustcon)")},
+                    R"(mounttrail|ashes|dustcon|flowerbed)")},
                 {Surface::Pavement, Pattern(
-                    R"(pave|dirtypave|brdwalk|sea_?wall|crazy|sidewalk|side_?walk|snpedtest|slab|plaza|concrete|)"
+                    R"(pave|dirtypave|brickred|brdwalk|sea_?wall|crazy|sidewalk|side_?walk|slab|plaza|concrete|)"
                     R"(conc_|_conc|concret|flagstone|cobble|kerb|curb|patio|paving|stormdrain|sidelatino|hexagon|)"
                     R"(dockpave|sanpedock|pierplank|boardwalk|floortile|stationfloor|plazatile|tilealley|)"
                     R"(steps?(_|$|\d)|stairs?|crazy|block(?!.*wall)|dam_conc|sub_pen)")},
@@ -86,6 +84,12 @@ namespace parallax::sa::baker
             }
         }
         return Surface::Wall;
+    }
+
+    bool IsTrack(std::string_view texture)
+    {
+        static const Pattern track(R"(track|trail|gravel|dirt|mud|stones256|rocks|mountroad|farmroad)");
+        return track.IsIn(texture);
     }
 
     bool IsPatternOfBars(std::string_view texture)

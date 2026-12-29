@@ -3,15 +3,19 @@
 
 #pragma once
 
+#include <span>
+
 #include "core/bake/SceneBuilder.h"
 #include "games/sa/bake/Ground.h"
 #include "games/sa/bake/RoadLines.h"
 #include "games/sa/bake/RoadShapes.h"
+#include "games/sa/bake/TunnelMouths.h"
 #include "games/sa/bake/Zones.h"
 
 namespace parallax::sa::baker
 {
     // `surface` is LightMaps::surface.
-    void AddRoads(const RoadLines& lines, const RoadShapes& shapes, const Ground& ground, const HeightMap& surface,
-                  const ZoneMap& zones, const Workers& workers, bake::SceneBuilder& scene);
+    void AddRoads(const RoadLines& lines, const RoadShapes& shapes, std::span<const TunnelMouth> mouths,
+                  const Ground& ground, const HeightMap& surface, const ZoneMap& zones, const Workers& workers,
+                  bake::SceneBuilder& scene);
 }

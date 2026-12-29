@@ -28,6 +28,9 @@ namespace parallax::sa::map_screen
 
     bool IsOpen();
 
+    // True while the player writes a text on the map: no key means "back" then, not even Backspace.
+    bool TakesAllKeys();
+
     // The key or button for "back" was pressed. Returns true if the map has used it itself, to leave a list of its
     // index. Otherwise it is the menu's turn to close the map.
     bool GoBack();

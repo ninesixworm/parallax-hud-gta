@@ -1,6 +1,6 @@
-// Tools for testing the map, in Debug builds only. F11 shows the speed and the place on the screen, M writes
-// the exact view to the log, so a flaw found in a test can be drawn again from the same side. The average
-// speed goes to the log every two seconds, and so does every movement of the mouse wheel.
+// Tools for testing the map, in Debug builds only. F11 shows the speed and the place on the screen, M opens the form
+// for a flaw (see BugReport.h). The average speed goes to the log every two seconds, and so does every movement of the
+// mouse wheel.
 
 #pragma once
 
@@ -13,7 +13,7 @@ namespace parallax::sa::map_tools
     // Call when the map opens.
     void Reset();
 
-    void HandleInput(const map::View& view);
+    void HandleInput();
 
     // Call once per frame, with the notches that the wheel has turned since the last one.
     void CountWheel(float notches, float distance, float seconds);

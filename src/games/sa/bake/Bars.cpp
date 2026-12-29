@@ -81,29 +81,48 @@ namespace parallax::sa::baker
         }
 
         // A square picture whose side is a power of two.
-        Grid<std::uint8_t> MakeSquare(const files::OpacityPicture& picture)
+        Grid<std::uint8_t> MakeSquare(const files::OpacityPicture& picture, std::uint32_t largest)
         {
-            constexpr std::uint32_t kLargest = 256;
-            const auto side = static_cast<int>(std::min(kLargest, std::max(picture.width, picture.height)));
+            const auto side = static_cast<int>(std::min(largest, std::max(picture.width, picture.height)));
             Grid<std::uint8_t> source(static_cast<int>(picture.width), static_cast<int>(picture.height));
             std::ranges::copy(picture.values, source.Data());
             if (source.Width() == side && source.Height() == side)
             {
                 return source;
             }
+            // Between looks at two pixels, so nothing may be skipped between them.
+            const Grid<float> soft = bake::Shrink(source, std::max(1, std::min(source.Width(), source.Height()) / (2 * side)));
             Grid<std::uint8_t> result(side, side);
-            const float stepX = static_cast<float>(source.Width()) / static_cast<float>(side);
-            const float stepY = static_cast<float>(source.Height()) / static_cast<float>(side);
+            const float stepX = static_cast<float>(soft.Width()) / static_cast<float>(side);
+            const float stepY = static_cast<float>(soft.Height()) / static_cast<float>(side);
             for (int y = 0; y < side; ++y)
             {
                 for (int x = 0; x < side; ++x)
                 {
                     const float value =
-                        bake::Between(source, (static_cast<float>(x) + 0.5f) * stepX, (static_cast<float>(y) + 0.5f) * stepY);
+                        bake::Between(soft, (static_cast<float>(x) + 0.5f) * stepX, (static_cast<float>(y) + 0.5f) * stepY);
                     result.At(x, y) = static_cast<std::uint8_t>(value + 0.5f);
                 }
             }
             return result;
+        }
+
+        // The wires of a fence are thinner than a pixel, so the whole net of them gets a little opacity of its own.
+        void AddHaze(Grid<std::uint8_t>& pattern)
+        {
+            constexpr float kHaze = 0.34f;
+            constexpr float kLeastNet = 0.015f; // where the average opacity is lower, there is no net
+            constexpr float kMostNet = 0.06f;
+            Grid<float> average(pattern.Width(), pattern.Height());
+            std::ranges::transform(pattern.Data(), pattern.Data() + pattern.Size(), average.Data(),
+                                   [](std::uint8_t value) { return static_cast<float>(value) / 255.0f; });
+            bake::Blur(average, static_cast<float>(pattern.Width()) / 24.0f);
+            for (std::size_t i = 0; i < pattern.Size(); ++i)
+            {
+                const float net = std::clamp((average.Data()[i] - kLeastNet) / (kMostNet - kLeastNet), 0.0f, 1.0f);
+                const auto haze = static_cast<std::uint8_t>(net * kHaze * 255.0f);
+                pattern.Data()[i] = std::max(pattern.Data()[i], haze);
+            }
         }
 
         // The game often has the same sheet twice, for its two sides. This number is the same for both.
@@ -144,11 +163,13 @@ namespace parallax::sa::baker
             ReadPatterns(DictionariesOf(models, level), names, archives);
 
         bake::Bars result;
-        std::map<std::string, std::uint32_t> numbers;
+        std::map<std::pair<std::string, bool>, std::uint32_t> numbers; // by the texture, and whether it is a fence
         std::set<std::array<int, 9>> known;
         std::vector<bake::ColoredShape> solid;
+        std::vector<bake::ColoredShape> solidFences;
         for (const std::uint32_t face : faces)
         {
+            const bool isFence = parts.IsDetail(face);
             const auto [a, b, c] = world.At(face);
             const Shape shape{a, b, c};
             const std::string& name = world.TextureAt(face).name;
@@ -157,7 +178,7 @@ namespace parallax::sa::baker
             const auto pattern = patterns.find(name);
             if (pattern == patterns.end() || coordinates.empty())
             {
-                solid.push_back({shape, ShadeStructure(shape, palette::kSteel, ground, true)});
+                (isFence ? solidFences : solid).push_back({shape, ShadeStructure(shape, palette::kSteel, ground, true)});
                 continue;
             }
             constexpr float kSmallest = 0.05f; // square meters
@@ -165,12 +186,18 @@ namespace parallax::sa::baker
             {
                 continue;
             }
-            const auto [number, isNew] = numbers.emplace(name, static_cast<std::uint32_t>(numbers.size()));
+            const auto [number, isNew] =
+                numbers.emplace(std::pair(name, isFence), static_cast<std::uint32_t>(numbers.size()));
             if (isNew)
             {
-                result.patterns.push_back(MakeSquare(pattern->second));
+                // There are hundreds of fences, and their pictures are only a few meters wide.
+                result.patterns.push_back(MakeSquare(pattern->second, isFence ? 128 : 256));
+                if (isFence)
+                {
+                    AddHaze(result.patterns.back());
+                }
             }
-            bake::BarSheet sheet{shape, ShadeStructure(shape, palette::kBars, ground, false), {}, number->second};
+            bake::BarSheet sheet{shape, ShadeStructure(shape, palette::kBars, ground, false), {}, number->second, isFence};
             // The pattern repeats, so small numbers do as well as large ones, and they are more precise.
             const files::TextureCoordinate* places = &coordinates[3 * (face - object.firstFace)];
             const float left = std::floor(std::min({places[0].u, places[1].u, places[2].u}));
@@ -183,6 +210,7 @@ namespace parallax::sa::baker
         }
         scene.Add(map::Detail::Full, map::Layer::Buildings, solid);
         scene.Add(map::Detail::Simple, map::Layer::Buildings, solid);
+        scene.Add(map::Detail::Full, map::Layer::Details, solidFences);
         scene.Pack(workers);
         return result;
     }

@@ -85,8 +85,13 @@ namespace parallax::sa::baker
         inline constexpr Color kStripe = Hex(0xECD18A);
         inline constexpr Color kDirtRoad = Hex(0xE8D6AB);
         inline constexpr Color kDirtRoadOnSand = Hex(0xD3B680);
+        inline constexpr Color kWalk = Hex(0xDFE0E8);
         inline constexpr Color kRail = Hex(0x8D8C96);
         inline constexpr Color kSleepers = Hex(0xCFD0D9);
+
+        // The dark in the opening of a tunnel, under its ceiling and on its road.
+        inline constexpr Color kTunnelTop = Hex(0x4A5061);
+        inline constexpr Color kTunnelFoot = Hex(0x6F7587);
 
         inline constexpr Paint kHouse{Hex(0x8EA3CB), Hex(0xBCCBE8)};
         inline constexpr Paint kHouseWithDoor{Hex(0x7592CF), Hex(0x9CB7EC)};

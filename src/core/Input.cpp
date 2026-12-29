@@ -6,6 +6,7 @@
 
 #include <array>
 #include <chrono>
+#include <string>
 
 namespace parallax::input
 {
@@ -27,9 +28,12 @@ namespace parallax::input
             std::array<bool, kKeyCount> released{};
             std::array<Clock::time_point, kKeyCount> nextRepeat{};
             bool focused = false;
-            HHOOK wheelHook = nullptr;
+            HHOOK messageHook = nullptr;
             int wheelUnits = 0; // since the last Update()
             float wheel = 0.0f;
+            bool collectText = false;
+            std::wstring typing; // since the last Update()
+            std::string typed;   // in the frame before it, in UTF-8
         };
 
         // A function-local static, constructed on first use (see Log.cpp for why).
@@ -42,14 +46,63 @@ namespace parallax::input
         // The game's own record of the wheel can stay at its last value for many frames, for example when the player
         // sits at another computer and works over a remote desktop. Windows sends one message for one movement, so the
         // messages of the game's window are counted instead.
-        LRESULT CALLBACK CountWheel(int code, WPARAM removed, LPARAM message)
+        void CountWheel(const MSG& message)
         {
-            const MSG& sent = *reinterpret_cast<const MSG*>(message);
-            if (code == HC_ACTION && (removed & PM_REMOVE) != 0 && sent.message == WM_MOUSEWHEEL)
+            Keys().wheelUnits += GET_WHEEL_DELTA_WPARAM(message.wParam);
+        }
+
+        // Finds the letters of a key. The game's window doesn't use Unicode: Windows would turn letters that are
+        // missing in the system's own code page into question marks before the window gets them.
+        void CollectLetters(const MSG& message)
+        {
+            std::array<BYTE, kKeyCount> keyboard{};
+            if (!GetKeyboardState(keyboard.data()))
             {
-                Keys().wheelUnits += GET_WHEEL_DELTA_WPARAM(sent.wParam);
+                return;
             }
-            return CallNextHookEx(nullptr, code, removed, message);
+            // Without this flag the call would swallow an accent that waits for its letter.
+            constexpr UINT kLeaveStateAlone = 1 << 2;
+            std::array<wchar_t, 8> letters{};
+            const UINT scanCode = (message.lParam >> 16) & 0xFF;
+            const int count = ToUnicodeEx(static_cast<UINT>(message.wParam), scanCode, keyboard.data(), letters.data(),
+                                          static_cast<int>(letters.size()), kLeaveStateAlone, GetKeyboardLayout(0));
+            const int repeats = LOWORD(message.lParam); // of a key that is held down
+            for (int i = 0; i < repeats * count; ++i)
+            {
+                const wchar_t letter = letters[static_cast<std::size_t>(i % count)];
+                if (letter >= L' ' && letter != 0x7F) // the rest are Enter, Backspace, Ctrl+A and so on
+                {
+                    Keys().typing += letter;
+                }
+            }
+        }
+
+        LRESULT CALLBACK ReadMessage(int code, WPARAM removed, LPARAM pointer)
+        {
+            const MSG& message = *reinterpret_cast<const MSG*>(pointer);
+            if (code == HC_ACTION && (removed & PM_REMOVE) != 0)
+            {
+                if (message.message == WM_MOUSEWHEEL)
+                {
+                    CountWheel(message);
+                }
+                else if (message.message == WM_KEYDOWN && Keys().collectText)
+                {
+                    CollectLetters(message);
+                }
+            }
+            return CallNextHookEx(nullptr, code, removed, pointer);
+        }
+
+        std::string ToUtf8(const std::wstring& text)
+        {
+            const int length = static_cast<int>(text.size());
+            std::string result(text.size() * 3, '\0'); // no letter takes more
+            const int size = length == 0 ? 0
+                                         : WideCharToMultiByte(CP_UTF8, 0, text.data(), length, result.data(),
+                                                               static_cast<int>(result.size()), nullptr, nullptr);
+            result.resize(static_cast<std::size_t>(size));
+            return result;
         }
 
         bool IsValid(int key)
@@ -79,13 +132,15 @@ namespace parallax::input
         const bool regainedFocus = focused && !keys.focused;
         keys.focused = focused;
 
-        if (!keys.wheelHook)
+        if (!keys.messageHook)
         {
             // The game reads its messages in the thread that also calls this.
-            keys.wheelHook = SetWindowsHookExW(WH_GETMESSAGE, CountWheel, nullptr, GetCurrentThreadId());
+            keys.messageHook = SetWindowsHookExW(WH_GETMESSAGE, ReadMessage, nullptr, GetCurrentThreadId());
         }
         keys.wheel = focused ? static_cast<float>(keys.wheelUnits) / WHEEL_DELTA : 0.0f;
         keys.wheelUnits = 0;
+        keys.typed = ToUtf8(keys.typing);
+        keys.typing.clear();
 
         const Clock::time_point now = Clock::now();
         for (int key = 1; key < kKeyCount; ++key)
@@ -135,6 +190,19 @@ namespace parallax::input
         return Keys().wheel;
     }
 
+    void CollectText(bool on)
+    {
+        State& keys = Keys();
+        keys.collectText = on;
+        keys.typing.clear();
+        keys.typed.clear();
+    }
+
+    std::string_view TypedText()
+    {
+        return Keys().typed;
+    }
+
     void Consume()
     {
         State& keys = Keys();
@@ -142,6 +210,7 @@ namespace parallax::input
         keys.repeated.fill(false);
         keys.released.fill(false);
         keys.wheel = 0.0f;
+        keys.typed.clear();
         sa::controller::Consume();
     }
 

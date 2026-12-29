@@ -1,3 +1,16 @@
+# Upstream 0.2.1 + GInput Beta 4.3.1
+
+- The upstream 0.2.1 merge preserves controller snapshot consumption and
+  the upstream typed-text buffer reset, as well as the map detail rendering
+  improvements and the custom 540p distance cutoff. Default 720p is unchanged.
+- Upstream scene format 6 / baker version 3 supersedes the older cache.
+  Expect a one-time rebuild on first launch. Keep the new cache for subsequent
+  launches; unchanged scene inputs should not trigger repeated bakes.
+- Build in the fork clone with `bash build-on-github.sh`. The merged version
+  identifies itself as 0.2.1-ginput.4.3.1. In-game testing is still required.
+
+---
+
 # Fork build — Beta 4.3.1
 
 Development now targets `ninesixworm/parallax-hud-gta`, the fork of

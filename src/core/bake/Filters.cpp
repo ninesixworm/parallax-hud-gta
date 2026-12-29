@@ -380,6 +380,7 @@ namespace parallax::bake
 
     template Grid<float> SpreadValues(Grid<float>&, const Mask&);
     template Grid<float> SpreadValues(Grid<std::uint8_t>&, const Mask&);
+    template Grid<float> SpreadValues(Grid<std::int16_t>&, const Mask&);
 
     Mask Widened(const Mask& mask, float radius)
     {

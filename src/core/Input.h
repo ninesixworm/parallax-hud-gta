@@ -1,4 +1,4 @@
-// Keyboard input for the mod's own screens, and the mouse wheel.
+// Keyboard input for the mod's own screens, typed text and the mouse wheel.
 //
 // The keyboard is read once per frame by Update(), and every screen asks the same snapshot, so a key
 // press is seen identically by all of them and no screen keeps its own "was down" state.
@@ -10,6 +10,8 @@
 // too: VK_LBUTTON, VK_RBUTTON.
 
 #pragma once
+
+#include <string_view>
 
 namespace parallax::input
 {
@@ -34,8 +36,14 @@ namespace parallax::input
     // wheels and touchpads turn by parts of a notch.
     float Wheel();
 
-    // Forgets this frame's presses and the wheel. A screen that opens or closes another screen calls it, so the
-    // key that did it doesn't act again on the next screen in the same frame.
+    // Text fields: while this is on, TypedText() has the letters that were typed since the last frame, in UTF-8 and in
+    // the keyboard layout that the player has chosen in Windows. Enter, Backspace and other keys without a letter
+    // aren't part of it.
+    void CollectText(bool on);
+    std::string_view TypedText();
+
+    // Forgets this frame's presses, the typed text and the wheel. A screen that opens or closes another screen
+    // calls it, so the key that did it doesn't act again on the next screen in the same frame.
     void Consume();
 
     // True when the game's window is the one in front.

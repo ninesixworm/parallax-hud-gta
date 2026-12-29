@@ -227,43 +227,62 @@ namespace parallax::test
         return static_cast<std::uint16_t>(cell(place.y) * 8 + cell(place.x));
     }
 
-    Data MakeRoads(std::uint16_t square, const std::vector<Vec3>& nodes, int lanesForth, int lanesBack)
+    Data MakeRoads(std::uint16_t square, const Ways& ways)
     {
         struct Link
         {
             std::size_t node;
             std::uint16_t lanes; // the number of its lane node
         };
-        const std::size_t count = nodes.size();
-        const std::size_t laneCount = count - 1; // one between each node and the next
-        std::vector<std::vector<Link>> links(count);
-        for (std::size_t i = 0; i < laneCount; ++i)
+        struct Lanes
         {
-            links[i].push_back({i + 1, static_cast<std::uint16_t>(i)});
-            links[i + 1].push_back({i, static_cast<std::uint16_t>(i)});
-        }
+            Vec3 place;
+            std::size_t node;
+        };
+        std::vector<Vec3> nodes;
+        std::vector<std::vector<Link>> links;
+        std::vector<Lanes> lanes; // between each node and the next
+        const auto add = [&](const std::vector<Vec3>& way)
+        {
+            for (std::size_t i = 0; i < way.size(); ++i)
+            {
+                nodes.push_back(way[i]);
+                links.emplace_back();
+                if (i > 0)
+                {
+                    const std::size_t node = nodes.size() - 1;
+                    const auto number = static_cast<std::uint16_t>(lanes.size());
+                    links[node - 1].push_back({node, number});
+                    links[node].push_back({node - 1, number});
+                    lanes.push_back({(way[i - 1] + way[i]) * 0.5f, node});
+                }
+            }
+        };
+        std::ranges::for_each(ways.roads, add);
+        const std::size_t roadNodes = nodes.size();
+        std::ranges::for_each(ways.footpaths, add);
 
+        const auto eighths = [](float value) { return static_cast<std::int16_t>(std::lround(value * 8.0f)); };
+        const auto count = [](std::size_t value) { return static_cast<std::uint32_t>(value); };
         DataWriter file;
-        const auto linkCount = static_cast<std::uint32_t>(2 * laneCount);
-        file.Add(static_cast<std::uint32_t>(count)).Add(static_cast<std::uint32_t>(count)).Add(std::uint32_t{0});
-        file.Add(static_cast<std::uint32_t>(laneCount)).Add(linkCount);
+        file.Add(count(nodes.size())).Add(count(roadNodes)).Add(count(nodes.size() - roadNodes));
+        file.Add(count(lanes.size())).Add(count(2 * lanes.size()));
         std::uint16_t firstLink = 0;
-        for (std::size_t i = 0; i < count; ++i)
+        for (std::size_t i = 0; i < nodes.size(); ++i)
         {
-            const auto eighths = [](float value) { return static_cast<std::int16_t>(std::lround(value * 8.0f)); };
             file.Add(std::uint32_t{0}).Add(std::uint32_t{0});
             file.Add(eighths(nodes[i].x)).Add(eighths(nodes[i].y)).Add(eighths(nodes[i].z)).Add(std::int16_t{0x7FFE});
             file.Add(firstLink).Add(square).Add(static_cast<std::uint16_t>(i)).Add(std::uint8_t{0}).Add(std::uint8_t{1});
-            file.Add(static_cast<std::uint32_t>(links[i].size()));
+            file.Add(count(links[i].size()));
             firstLink = static_cast<std::uint16_t>(firstLink + links[i].size());
         }
-        for (std::size_t i = 0; i < laneCount; ++i)
+        for (const Lanes& between : lanes)
         {
-            // It belongs to the second node: the lanes "to it" lead forth.
-            const auto eighths = [](float value) { return static_cast<std::int16_t>(std::lround(value * 8.0f)); };
-            file.Add(eighths((nodes[i].x + nodes[i + 1].x) / 2.0f)).Add(eighths((nodes[i].y + nodes[i + 1].y) / 2.0f));
-            file.Add(square).Add(static_cast<std::uint16_t>(i + 1)).Add(std::int8_t{100}).Add(std::int8_t{0});
-            file.Add(std::uint8_t{0}).Add(static_cast<std::uint8_t>(lanesForth | lanesBack << 3)).Add(std::uint16_t{0});
+            // They belong to the second node: the lanes "to it" lead forth.
+            file.Add(eighths(between.place.x)).Add(eighths(between.place.y));
+            file.Add(square).Add(static_cast<std::uint16_t>(between.node)).Add(std::int8_t{100}).Add(std::int8_t{0});
+            file.Add(std::uint8_t{0}).Add(static_cast<std::uint8_t>(ways.lanesForth | ways.lanesBack << 3));
+            file.Add(std::uint16_t{0});
         }
         for (const std::vector<Link>& own : links)
         {

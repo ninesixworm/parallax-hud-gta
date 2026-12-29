@@ -19,7 +19,7 @@
 namespace parallax::map
 {
     // A file with another version has to be made again.
-    inline constexpr std::uint32_t kSceneVersion = 5;
+    inline constexpr std::uint32_t kSceneVersion = 6;
     inline constexpr char kSceneMagic[4] = {'P', 'M', 'A', 'P'};
 
     // The light covers a square with this side, in meters, centered on the middle of the map.
@@ -42,6 +42,7 @@ namespace parallax::map
         FarRoads, // wider roads for the view of the whole state
         FarHighways,
         Tunnels, // dashes on the land above them
+        Details, // garden walls, posts and other small things: only the view from nearby shows them
         Count,
     };
     inline constexpr std::size_t kLayerCount = static_cast<std::size_t>(Layer::Count);
@@ -103,8 +104,8 @@ namespace parallax::map
         std::uint32_t indexCount;
     };
 
-    // Bridges, pylons and cranes are made of thin bars. The game draws them as flat sheets with holes in the
-    // picture, and so does the map: a corner of a sheet knows its place in the pattern of the bars.
+    // Bridges, pylons and cranes are made of thin bars, and so are fences. The game draws them as flat sheets with holes
+    // in the picture, and so does the map: a corner of a sheet knows its place in the pattern of the bars.
     struct BarVertex
     {
         float x, y, z;
@@ -119,6 +120,7 @@ namespace parallax::map
         std::uint32_t vertexCount;
         std::uint32_t indexCount;
         std::uint32_t partCount;
+        std::uint32_t isNearby; // 1 for fences: only the view from nearby shows them
     };
 
     struct BarPart

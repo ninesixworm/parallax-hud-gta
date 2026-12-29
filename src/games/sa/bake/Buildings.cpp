@@ -44,9 +44,16 @@ namespace parallax::sa::baker
             return plant.IsIn(model) && !model.contains("tankstop");
         }
 
+        bool IsLog(std::string_view texture)
+        {
+            static const Pattern log(R"(gen_log|flatlogs)");
+            return log.IsIn(texture);
+        }
+
+        // On a house. Elsewhere the same boards hold up advertisements.
         bool IsWood(std::string_view texture)
         {
-            static const Pattern wood(R"(gen_log|timber_gz|flatlogs|^planks01$|ghotwood)");
+            static const Pattern wood(R"(timber_gz|^planks01$|ghotwood)");
             return wood.IsIn(texture);
         }
 
@@ -85,8 +92,8 @@ namespace parallax::sa::baker
                     const float x = std::max({part.low.x - door.x, door.x - part.high.x, 0.0f});
                     const float y = std::max({part.low.y - door.y, door.y - part.high.y, 0.0f});
                     const float distance = std::hypot(x, y);
-                    if (part.kind != Kind::House || part.high.z - part.low.z <= 2.5f || part.area <= 60.0f || distance >= 4.5f ||
-                        part.low.z >= door.z + 3.0f || part.high.z <= door.z + 1.0f)
+                    if (part.kind != Kind::House || part.isDetail || part.high.z - part.low.z <= 2.5f ||
+                        part.area <= 60.0f || distance >= 4.5f || part.low.z >= door.z + 3.0f || part.high.z <= door.z + 1.0f)
                     {
                         continue;
                     }
@@ -282,7 +289,7 @@ namespace parallax::sa::baker
         std::vector<float> heights(world.faces.size());
         for (std::uint32_t face = 0; face < world.faces.size(); ++face)
         {
-            if (!IsStructure(parts.kinds[face]))
+            if (!IsStructure(parts.kinds[face]) || parts.IsDetail(face))
             {
                 continue;
             }
@@ -318,20 +325,24 @@ namespace parallax::sa::baker
                          : hasDoor[i] ? Paints::kRuralDoor
                                       : static_cast<std::uint8_t>(Paints::kFirstRural + 3 * rural[i] + tone % 3);
         }
+        std::vector<std::uint8_t> isLog(world.textures.size());
         std::vector<std::uint8_t> isWood(world.textures.size());
+        std::ranges::transform(world.textures, isLog.begin(), [](const WorldTexture& texture) { return IsLog(texture.name); });
         std::ranges::transform(world.textures, isWood.begin(), [](const WorldTexture& texture) { return IsWood(texture.name); });
 
         struct Level
         {
             map::Detail detail;
+            map::Layer layer;
             float error;        // how far shapes may move, in meters
             float smallestPart; // meters
             float smallestFace; // square meters
             float cell;         // the side of the squares that are simplified at once
         };
-        constexpr Level kLevels[] = {{map::Detail::Full, 0.3f, 2.2f, 0.02f, 128.0f},
-                                     {map::Detail::Simple, 1.1f, 8.0f, 0.3f, 128.0f},
-                                     {map::Detail::Far, 3.0f, 18.0f, 2.0f, 400.0f}};
+        constexpr Level kLevels[] = {{map::Detail::Full, map::Layer::Buildings, 0.3f, 2.2f, 0.02f, 128.0f},
+                                     {map::Detail::Full, map::Layer::Details, 0.05f, 0.0f, 0.01f, 128.0f},
+                                     {map::Detail::Simple, map::Layer::Buildings, 1.1f, 8.0f, 0.3f, 128.0f},
+                                     {map::Detail::Far, map::Layer::Buildings, 3.0f, 18.0f, 2.0f, 400.0f}};
         for (const Level& level : kLevels)
         {
             std::vector<Group> sorted;
@@ -344,12 +355,13 @@ namespace parallax::sa::baker
                 }
                 const Part& part = parts.parts[parts.partOf[face]];
                 const float size = part.Size();
-                if (size < level.smallestPart)
+                if (part.isDetail != (level.layer == map::Layer::Details) || size < level.smallestPart)
                 {
                     continue;
                 }
-                const std::uint64_t paint = kind == Kind::Concrete ? Paints::kConcrete
-                                            : kind == Kind::Steel  ? Paints::kSteel
+                const std::uint64_t paint = kind == Kind::Steel             ? Paints::kSteel
+                                            : isLog[world.textureOf[face]]  ? Paints::kWood
+                                            : kind == Kind::Concrete        ? Paints::kConcrete
                                             : isWood[world.textureOf[face]] ? Paints::kWood
                                                                             : houseOf[parts.partOf[face]];
                 // Parts stay whole, except for the few that are longer than several squares.
@@ -393,7 +405,7 @@ namespace parallax::sa::baker
             });
             for (std::vector<ColoredShape>& result : results)
             {
-                scene.Add(level.detail, map::Layer::Buildings, result);
+                scene.Add(level.detail, level.layer, result);
                 result = std::vector<ColoredShape>(); // {} would keep the memory
             }
             scene.Pack(workers);
