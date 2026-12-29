@@ -7,15 +7,19 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/anc1eeent/parallax-hud-gta/actions/workflows/build.yml"><img src="https://github.com/anc1eeent/parallax-hud-gta/actions/workflows/build.yml/badge.svg" alt="Build"></a>
+  <a href="https://github.com/ninesixworm/parallax-hud-gta/actions/workflows/ginput-build.yml"><img src="https://github.com/ninesixworm/parallax-hud-gta/actions/workflows/ginput-build.yml/badge.svg?branch=ginput-salf" alt="Build"></a>
 </p>
 
 <p align="center">
-  <b><a href="https://github.com/anc1eeent/parallax-hud-gta/releases">Download the latest version</a></b>
+  <b><a href="https://github.com/ninesixworm/parallax-hud-gta/actions">Download the latest build</a></b>
   &nbsp;·&nbsp; <a href="#installation">Installation</a>
   &nbsp;·&nbsp; <a href="CHANGELOG.md">Changelog</a>
   &nbsp;·&nbsp; <a href="docs/ROADMAP.md">Roadmap</a>
 </p>
+
+## GInput & Performance Edition
+
+This community fork combines upstream ParallaxHUD 0.2.1 with GInput Beta 4.3.3, focusing on controller accessibility, map performance and SALF compatibility. It retains the original project's design and features. See the [original project](https://github.com/anc1eeent/parallax-hud-gta) for upstream development.
 
 <img src="docs/images/map.jpg" alt="Las Venturas on the 3D map: casinos as plain blue buildings, with icons and names" width="100%">
 
@@ -31,6 +35,19 @@ The whole state in the style of GTA 6: flat from above, tilting into streets and
 
 <img src="docs/images/map-route.jpg" alt="Los Santos from above, with a route from Jefferson to Mulholland" width="100%">
 
+### Map performance
+
+The fork adds configurable internal map rendering resolution, geometry culling, reusable rendering resources and frame-time diagnostics. The existing baked map cache is preloaded to reduce delays when opening the map.
+
+| Preset | Resolution (16:9) |
+|---|---|
+| Performance | 960 × 540 |
+| Balanced (default) | 1280 × 720 |
+| High | 1600 × 900 |
+| Native | Screen resolution |
+
+<img src="docs/images/settings-map-performance.webp" alt="Display settings showing Map Performance at 720p, with full-resolution labels and icons" width="100%">
+
 ## The menus
 
 The game starts with a live view of San Andreas. With a save, it is the town where you saved, at the same time of day and in the same weather.
@@ -44,27 +61,39 @@ The pause menu is a side panel over a blurred frame of the game, and Load Game s
   <img src="docs/images/settings-controls.jpg" alt="The Controls tab: a keyboard and a mouse with the keys in use marked by color" width="49%">
 </p>
 
-Everything is in the game's five languages, English, French, German, Italian and Spanish, and also in Ukrainian and Russian.
+### Controller integration
+
+- Native GInput pause handling and controller navigation.
+- Automatic keyboard/controller prompt switching, with Xbox and PlayStation button artwork.
+- Graphical controller layouts for on-foot and vehicle controls, including Southpaw support.
+- Classic and Modern (GTA IV-style) control schemes selectable in the Controls tab.
+- Improved frozen-frame capture for the existing blurred pause backdrop.
+
+Either D-pad direction cycles through the control schemes. The diagram previews the selection immediately, but GInput is not reloaded while paused. Only the final selection is applied after gameplay resumes; returning to the active scheme cancels the change. If GInput requires a genuine focus transition, Alt+Tab to complete the reload.
+
+<img src="docs/images/settings-ginput.webp" alt="GInput Controls tab showing the Modern scheme, Xbox controller illustration and on-foot button mappings" width="100%">
+
+The original interface is in the game's five languages, English, French, German, Italian and Spanish, and also in Ukrainian and Russian.
 
 Brief, Stats and the page for saving the game still look as in the original. A new HUD and a minimap come in the next version: see the [roadmap](docs/ROADMAP.md). Vice City and GTA III follow San Andreas.
 
 ## Installation
 
-You need GTA San Andreas **1.0 US**. With any other version the mod stays off, and the game runs as before.
+You need GTA San Andreas **1.0 US**. Install GInput separately for the enhanced controller features. With any other version the mod stays off, and the game runs as before.
 
-1. Download `ParallaxHUD-v….zip` from [Releases](https://github.com/anc1eeent/parallax-hud-gta/releases).
+1. Download the ParallaxHUD GInput Performance build artifact (extract the installation ZIP inside it if necessary) from [GitHub Actions](https://github.com/ninesixworm/parallax-hud-gta/actions).
 2. Install it one of two ways:
    - **With [Mod Loader](https://github.com/thelink2012/modloader):** unpack the archive into the game folder.
    - **With an ASI loader only:** copy the contents of `modloader/ParallaxHUD` from the archive into the game's `scripts` folder.
 3. Start the game.
 
-**At the first start** the mod makes the 3D map from your game files, once and in the background. You can play meanwhile: a thin bar shows the progress, and the original map opens until the new one is ready. It takes from half a minute to a few minutes, and 136 MB on the disk.
+**At the first start** the mod makes the 3D map from your game files, once and in the background. You can play meanwhile: a thin bar shows the progress, and the original map opens until the new one is ready. It takes from half a minute to a few minutes, with disk usage varying by map format and game files.
 
 **To update,** unpack the new version over the old one. Your own keys are kept. If the new version makes a better map, it is made again.
 
 **To remove the mod,** delete `ParallaxHUD.SA.asi` and the `ParallaxHUD` folder next to it. Settings and keys you changed stay in the game: to go back to the original ones, choose **Restore All** in the settings first.
 
-**If something goes wrong,** [open an issue](https://github.com/anc1eeent/parallax-hud-gta/issues/new/choose) and attach `ParallaxHUD.log`, which is next to `ParallaxHUD.SA.asi`.
+**If something goes wrong,** [open an issue](https://github.com/ninesixworm/parallax-hud-gta/issues/new/choose) and attach `ParallaxHUD.log`, which is next to `ParallaxHUD.SA.asi`.
 
 ## Controls in the menus
 
@@ -79,7 +108,7 @@ The keys for each screen are shown at the bottom right.
 | **Q**, **E** | Previous and next settings tab |
 | **Del** | Restore the defaults of a tab, clear a key, or delete a save |
 
-The mouse and the gamepad work in the pause menu and on the map.
+The mouse and gamepad work in the pause menu and on the map. With GInput, controller prompts adapt to the active input device.
 
 ### On the map
 
@@ -121,7 +150,7 @@ The mouse and the gamepad work in the pause menu and on the map.
 
 1. Clone the repository together with the submodule:
    ```
-   git clone --recurse-submodules https://github.com/anc1eeent/parallax-hud-gta.git
+   git clone --recurse-submodules --branch ginput-salf https://github.com/ninesixworm/parallax-hud-gta.git
    ```
 2. In the repository folder, generate the plugin-sdk projects:
    ```
@@ -130,13 +159,21 @@ The mouse and the gamepad work in the pause menu and on the map.
 3. Open `third_party\plugin-sdk\plugin_sa\Plugin_SA.vcxproj` and build it for **Win32** in both the **zDebug** and **Release** configurations. This produces `Plugin_d.lib` and `Plugin.lib` in `output\lib`.
 4. Open `ParallaxHUD.slnx` in the same Visual Studio, select **Debug | x86** and build. The ASI is written to `bin\Debug` and copied to `%GTA_SA_DIR%\scripts`, together with the mod's files from `assets` (into `scripts\ParallaxHUD`); **F5** starts the game with the debugger attached.
 
+### Building from Linux
+
+With Git, GitHub CLI (`gh`) and an authenticated GitHub account, run the fork’s `build-on-github.sh` script from the source directory. It uses GitHub Actions to compile the Windows ASI and download the resulting package. Repository write access is required to push changes.
+
 ## Roadmap
 
-See [docs/ROADMAP.md](docs/ROADMAP.md).
+Fork priorities include further SALF compatibility testing, dedicated Liberty City and Vice City map support, and controller and performance refinements. The latest deferred scheme switching and backdrop changes still require in-game verification.
+
+For the upstream roadmap, see [docs/ROADMAP.md](docs/ROADMAP.md).
 
 ## Author
 
 ParallaxHUD is made by **Ivan Fedorchuk**: [GitHub](https://github.com/anc1eeent) · [LibertyCity](https://libertycity.net/user/Ivan+Fedorchuk/)
+
+Fork maintained by [ninesixworm](https://github.com/ninesixworm). Original authorship and credits are retained.
 
 ## License
 
