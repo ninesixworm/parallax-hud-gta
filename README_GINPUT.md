@@ -1,3 +1,16 @@
+# GInput Beta 4.3.2 — Control scheme selection hotfix
+
+- In the controller Controls tab, either Left or Right (or A/Cross) cycles
+  between Classic and Modern once per accepted press.
+- Scheme switching waits for GInput to confirm the live change and for a stable
+  250 ms neutral input period. Reload-related false button releases, held input,
+  and duplicate press edges do not trigger another write.
+- If GInput needs a real focus reload, Alt+Tab out and back to complete it.
+- D-pad and stick held-repeat elsewhere are unchanged. No map, pause backdrop,
+  gameplay mapping, controller artwork or cache format changes.
+
+---
+
 # Upstream 0.2.1 + GInput Beta 4.3.1
 
 - The upstream 0.2.1 merge preserves controller snapshot consumption and

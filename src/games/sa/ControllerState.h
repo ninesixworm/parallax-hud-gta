@@ -3,6 +3,7 @@
 #include <array>
 #include <chrono>
 #include <cstddef>
+#include <optional>
 
 namespace parallax::sa::controller
 {
@@ -12,6 +13,53 @@ namespace parallax::sa::controller
     constexpr std::size_t Index(Button b) { return static_cast<std::size_t>(b); }
     using Buttons = std::array<bool, Count>;
     using Clock = std::chrono::steady_clock;
+
+    // Either direction or A cycles the two schemes once per accepted press.
+    // Simultaneous opposing directions do nothing.
+    constexpr int SchemeTarget(int live, bool left, bool right, bool accept)
+    {
+        if (live != 1 && live != 2) return 0;
+        if (left && right) return 0;
+        return (left || right || accept) ? (live == 1 ? 2 : 1) : 0;
+    }
+
+    // GInput reinitializes its pad state during a scheme reload. A single false
+    // release (or dropped device ownership) must not rearm the scheme selector.
+    // Keep this independent of screen lifetime, and do not affect menu repeats.
+    class SchemeSwitchGate
+    {
+    public:
+        bool TryBegin(int live, int target, bool pending)
+        {
+            if (locked_ || pending || (live != 1 && live != 2) ||
+                (target != 1 && target != 2) || live == target)
+                return false;
+            locked_ = true;
+            neutralSince_.reset();
+            return true;
+        }
+
+        void Observe(bool reliable, bool held, bool pending, Clock::time_point now)
+        {
+            if (!locked_) return;
+            if (!reliable || held || pending)
+            {
+                neutralSince_.reset();
+                return;
+            }
+            if (!neutralSince_)
+                neutralSince_ = now;
+            else if (now - *neutralSince_ >= std::chrono::milliseconds(250))
+            {
+                locked_ = false;
+                neutralSince_.reset();
+            }
+        }
+
+    private:
+        bool locked_ = false;
+        std::optional<Clock::time_point> neutralSince_;
+    };
 
     class Snapshot
     {

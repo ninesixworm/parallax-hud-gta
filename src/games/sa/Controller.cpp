@@ -85,6 +85,7 @@ struct PadSettings
         struct State
         {
             Snapshot buttons;
+            SchemeSwitchGate schemeGate;
             IGInputPad* api = nullptr;
             HMODULE module = nullptr;
             Clock::time_point nextProbe{}, nextSettings{};
@@ -264,6 +265,13 @@ struct PadSettings
         if (focused && (!s.focused || !s.connected))
             s.buttons.SuppressHeld(next);
         s.buttons.Update(next, focused && physical && s.pad, time);
+        // Observe the raw navigation state, not only its press edges. GInput's
+        // reload can clear CPad or its device-in-hands flag for a few frames.
+        const bool schemeHeld = next[Index(Button::NavLeft)] || next[Index(Button::NavRight)] ||
+                                next[Index(Button::A)] || input::IsDown(VK_LEFT) ||
+                                input::IsDown(VK_RIGHT) || input::IsDown(VK_RETURN);
+        s.schemeGate.Observe(focused && connected && physical && pad != nullptr, schemeHeld,
+                             s.requestedScheme != 0, time);
         s.focused = focused;
         s.connected = connected;
         if (!focused || !physical || !s.pad)
@@ -289,6 +297,10 @@ struct PadSettings
     {
         auto& s = All();
         if ((scheme != 1 && scheme != 2) || !s.api || !s.module || !s.scheme)
+            return false;
+        // Do not rewrite the active scheme, replace an in-flight request, or
+        // accept a new write until the previous reload and stable release.
+        if (!s.schemeGate.TryBegin(s.scheme, scheme, s.requestedScheme != 0))
             return false;
 
         // The public GInput interface has no write event. Set only the Pad1 INI key,
@@ -340,7 +352,6 @@ struct PadSettings
         if (!window || pid != GetCurrentProcessId() || !PostMessageW(window, WM_SETFOCUS, 0, 0))
             s.schemeStatus = SchemeChange::NeedsFocus;
         log::Info("GInput: saved ControlsSet={} to {}; waiting for live confirmation", scheme, log::ToUtf8(path));
-        // Handle already-active selections too; the next fetch verifies the actual state.
         return true;
     }
     bool Southpaw() { return All().southpaw; }

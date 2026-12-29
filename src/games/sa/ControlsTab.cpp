@@ -932,14 +932,11 @@ namespace parallax::sa::controls_tab
             {
                 if (state.padRow == 0)
                 {
-                    const int live = controller::Scheme();
-                    const int selected = controller::RequestedScheme() ? controller::RequestedScheme() : live;
-                    if (live == 1 || live == 2)
-                    {
-                        // Either horizontal direction or A cycles the two schemes.
-                        // A single press writes one change; no held-button repeat.
-                        controller::SetScheme(selected == 1 ? 2 : 1);
-                    }
+                    // Either direction or A cycles once. SetScheme guards
+                    // duplicate edges and false releases during the GInput reload.
+                    const int target = controller::SchemeTarget(controller::Scheme(), left, right, choose);
+                    if (target != 0)
+                        controller::SetScheme(target);
                 }
                 else
                 {
