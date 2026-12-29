@@ -7,6 +7,10 @@
 
 #include "core/render/Color.h"
 #include "games/sa/Fonts.h"
+#include "core/Module.h"
+#include "core/render/Image.h"
+#include <plugin.h>
+#include <cstring>
 
 namespace parallax::sa::widgets
 {
@@ -27,6 +31,44 @@ namespace parallax::sa::widgets
         constexpr float kKeyRingWidth = 2.0f;
         constexpr float kKeyPadding = 12.0f;
 
+        using controller::Button;
+        constexpr std::array<const char*, controller::Count> kButtonNames{
+            "a", "b", "x", "y", "lb", "rb", "lt", "rt", "ls", "rs", "start", "back",
+            "up", "down", "left", "right", "nav-up", "nav-down", "nav-left", "nav-right",
+            "right-stick-x", "right-stick-y", "left-stick"
+        };
+        using Pictures = std::array<std::array<std::unique_ptr<render::Image>, controller::Count>, 2>;
+        Pictures& Images()
+        {
+            static Pictures pictures;
+            return pictures;
+        }
+        std::array<std::unique_ptr<render::Image>, 2>& ControllerPictures()
+        {
+            static std::array<std::unique_ptr<render::Image>, 2> pictures;
+            return pictures;
+        }
+        Button DefaultButton(const char* key)
+        {
+            if (!key) return Button::None;
+            if (std::strcmp(key, "ENTER") == 0) return Button::A;
+            if (std::strcmp(key, "BACKSPACE") == 0 || std::strcmp(key, "ESC") == 0) return Button::B;
+            if (std::strcmp(key, "DEL") == 0) return Button::X;
+            if (key[0] && !key[1]) return controller::MenuButton(key[0]);
+            return Button::None;
+        }
+        const render::Image* ButtonImage(const char* key, Button button)
+        {
+            if (!controller::UsingPad()) return nullptr;
+            if (button == Button::None) button = DefaultButton(key);
+            if (button == Button::None) return nullptr;
+            return Images()[controller::PlayStationButtons() ? 1 : 0][controller::Index(button)].get();
+        }
+        float ImageWidth(const render::Image& image)
+        {
+            return kKeyHeight * static_cast<float>(image.Width()) / static_cast<float>(image.Height());
+        }
+
         TextStyle KeyLabelStyle(float opacity)
         {
             return {fonts::HeadingBold(), 26.0f, kKeyLabel.Faded(opacity), 0.02f};
@@ -38,14 +80,57 @@ namespace parallax::sa::widgets
         }
     }
 
-    float KeyWidth(const Painter& painter, const char* key)
+    void Install()
     {
+        const auto root = AssetDirectory() / "ui" / "input" / "controller";
+        for (std::size_t style = 0; style < Images().size(); ++style)
+            for (std::size_t i = 0; i < kButtonNames.size(); ++i)
+                Images()[style][i] = render::Image::Load(root / (style == 0 ? "xbox" : "playstation") /
+                                                       (std::string(kButtonNames[i]) + ".png"));
+        for (std::size_t style = 0; style < ControllerPictures().size(); ++style)
+            ControllerPictures()[style] = render::Image::Load(root / (style == 0 ? "xbox" : "playstation") / "controller.png");
+        plugin::Events::shutdownRwEvent += []
+        {
+            for (const auto& style : Images())
+                for (const auto& image : style)
+                    if (image) image->ReleaseTexture();
+            for (const auto& image : ControllerPictures())
+                if (image) image->ReleaseTexture();
+        };
+    }
+    bool DrawControllerPicture(Painter& painter, const Rect& bounds, float opacity)
+    {
+        const auto& image = ControllerPictures()[controller::PlayStationButtons() ? 1 : 0];
+        if (!image || image->Width() <= 0 || image->Height() <= 0)
+            return false;
+        const float scale = std::min(bounds.Width() / static_cast<float>(image->Width()),
+                                     bounds.Height() / static_cast<float>(image->Height()));
+        const float width = image->Width() * scale;
+        const float height = image->Height() * scale;
+        painter.DrawImage(Rect::FromSize(bounds.left + (bounds.Width() - width) * 0.5f,
+                                         bounds.top + (bounds.Height() - height) * 0.5f, width, height),
+                          *image, kWhite.Faded(opacity));
+        return true;
+    }
+
+    float KeyWidth(const Painter& painter, const char* key, Button button)
+    {
+        if (const auto* image = ButtonImage(key, button)) return ImageWidth(*image);
+        if (!key) return 0.0f;
         return std::max(kKeyHeight, painter.MeasureString(key, KeyLabelStyle(1.0f)) + kKeyPadding * 2.0f);
     }
 
-    float DrawKey(Painter& painter, float right, float centerY, const char* key, float opacity)
+    float DrawKey(Painter& painter, float right, float centerY, const char* key, float opacity, Button button)
     {
-        const float width = KeyWidth(painter, key);
+        if (const auto* image = ButtonImage(key, button))
+        {
+            const float width = ImageWidth(*image);
+            painter.DrawImage({right-width, centerY-kKeyHeight*0.5f, right, centerY+kKeyHeight*0.5f},
+                              *image, kWhite.Faded(opacity));
+            return width;
+        }
+        if (!key) return 0.0f;
+        const float width = KeyWidth(painter, key, button);
         const Rect box{right - width, centerY - kKeyHeight * 0.5f, right, centerY + kKeyHeight * 0.5f};
         painter.FillRoundedRect(box, kKeyRadius, kKeyRingColor.Faded(opacity));
         painter.FillRoundedRect(box.Inset(kKeyRingWidth), kKeyRadius - kKeyRingWidth, kKeyFace.Faded(opacity));
@@ -62,9 +147,9 @@ namespace parallax::sa::widgets
 
         for (auto it = prompts.rbegin(); it != prompts.rend(); ++it)
         {
-            if (it->key)
+            if (it->key || it->button != Button::None)
             {
-                right -= DrawKey(painter, right, centerY, it->key, opacity) + 12.0f;
+                right -= DrawKey(painter, right, centerY, it->key, opacity, it->button) + 12.0f;
             }
             const std::string_view label = localization::Tr(it->label);
             const float width = painter.MeasureString(label, style);

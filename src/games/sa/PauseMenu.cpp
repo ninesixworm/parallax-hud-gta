@@ -22,6 +22,7 @@
 #include <vector>
 
 #include "core/Input.h"
+#include "games/sa/Controller.h"
 #include "core/Log.h"
 #include "core/render/Canvas.h"
 #include "core/render/Painter.h"
@@ -167,6 +168,7 @@ namespace parallax::sa::pause_menu
             // While the game opens its menu, it shows two black frames and loads textures. They stay hidden,
             // so the last frame of the game remains on the screen until the menu is drawn.
             bool hideFrames = false;
+            bool nativeStartArmed = false;
         };
 
         // Ready before any code runs, so it can't be reset after Install() (see Panorama.cpp for how that
@@ -294,6 +296,7 @@ namespace parallax::sa::pause_menu
 
         void Activate(CMenuManager& menu, Action action)
         {
+            input::Consume();
             PlaySound(AE_FRONTEND_SELECT);
             switch (action)
             {
@@ -357,16 +360,9 @@ namespace parallax::sa::pause_menu
             return Clock::now() - gState.openedAt < kIgnoreMouseTime;
         }
 
-        bool Pressed(short now, short before)
-        {
-            return now != 0 && before == 0;
-        }
-
         bool BackPressed()
         {
-            const CPad* pad = CPad::GetPad(0);
-            return input::Pressed(VK_ESCAPE) || input::Pressed(VK_BACK) ||
-                   Pressed(pad->NewState.ButtonTriangle, pad->OldState.ButtonTriangle);
+            return controller::MenuPressed(VK_ESCAPE) || controller::MenuPressed(VK_BACK);
         }
 
         // Takes the mouse as it is. Another screen covered the menu, and what the mouse did there shouldn't
@@ -484,12 +480,9 @@ namespace parallax::sa::pause_menu
             }
 
             const bool clicked = !gState.loadScreenSince && HandleMouse(menu);
-            const CPad* pad = CPad::GetPad(0);
-            // The game's own checks add the gamepad: the D-pad and the left stick.
-            const bool up = input::PressedOrRepeated(VK_UP) || menu.CheckFrontEndUpInput();
-            const bool down = input::PressedOrRepeated(VK_DOWN) || menu.CheckFrontEndDownInput();
-            const bool accept =
-                input::Pressed(VK_RETURN) || Pressed(pad->NewState.ButtonCross, pad->OldState.ButtonCross);
+            const bool up = controller::MenuRepeat(VK_UP);
+            const bool down = controller::MenuRepeat(VK_DOWN);
+            const bool accept = controller::MenuPressed(VK_RETURN);
             const bool back = BackPressed();
             if (up || down || accept || back)
             {
@@ -498,8 +491,7 @@ namespace parallax::sa::pause_menu
 
             if (gState.loadScreenSince)
             {
-                const bool remove =
-                    input::Pressed(VK_DELETE) || Pressed(pad->NewState.ButtonSquare, pad->OldState.ButtonSquare);
+                const bool remove = controller::MenuPressed(VK_DELETE);
                 HandleLoadScreen(menu, {.up = up, .down = down, .accept = accept, .remove = remove, .back = back});
                 return;
             }
@@ -669,12 +661,18 @@ namespace parallax::sa::pause_menu
 
         void OnOpened(const CMenuManager& menu)
         {
+            // The native game has paused. Read the last world frame, not the menu render target.
+            // Do not synthesize a Start press or keep the world running for the backdrop.
+            if (!menu.m_bGameNotLoaded && !menu.m_bSaveMenuActive)
+                pause_backdrop::FreezeLatest();
             ShowPage(Page::Main, 0);
             gState.loadScreenSince.reset();
             gState.openedAt = gState.drawnAt = Clock::now();
             gState.closingAt.reset();
             gState.mouseX = menu.m_nMouseTempPosX;
             gState.mouseY = menu.m_nMouseTempPosY;
+            input::Consume();
+            gState.nativeStartArmed = false;
             log::Info("Pause menu opened");
         }
 
@@ -736,7 +734,14 @@ namespace parallax::sa::pause_menu
                 // On our pages Esc is handled in HandleInput. The game would close the whole menu.
                 if (wasActive && !menu->m_bStartUpFrontEndRequested && ReplacedPage(*menu))
                 {
-                    return;
+                    const auto* pad = CPad::GetPad(0);
+                    const bool held = pad && (pad->NewState.Start || pad->OldState.Start);
+                    if (!held && !controller::Down(controller::Button::Start))
+                        gState.nativeStartArmed = true;
+                    if (!(gState.nativeStartArmed && pad && pad->NewState.Start && !pad->OldState.Start))
+                        return;
+                    gState.nativeStartArmed = false;
+                    log::Info("Pause: forwarding native START while active");
                 }
 
                 if (!wasActive && gState.opening != Opening::None)
@@ -748,7 +753,7 @@ namespace parallax::sa::pause_menu
                     return;
                 }
 
-                if (!wasActive && !menu->m_bGameNotLoaded && (menu->m_bStartUpFrontEndRequested || EscJustPressed()))
+                if (!wasActive && !menu->m_bGameNotLoaded && (menu->m_bStartUpFrontEndRequested || (EscJustPressed() && !controller::UsingPad())))
                 {
                     gState.opening = menu->m_bStartUpFrontEndRequested ? Opening::ByRequest : Opening::ByEsc;
                     gState.framesWaited = 0;
@@ -760,6 +765,11 @@ namespace parallax::sa::pause_menu
 
             map_screen::Close(); // closing the menu saves the settings, and the map has changed one of them
             MenuClosingHook().thiscall<void>(menu);
+            if (!wasActive && menu->m_bMenuActive)
+            {
+                log::Info("Pause: native menu opened");
+                OnOpened(*menu);
+            }
             if (wasActive && !menu->m_bMenuActive)
             {
                 pause_backdrop::Release();

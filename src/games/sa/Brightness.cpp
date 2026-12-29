@@ -13,6 +13,7 @@
 #include "core/Log.h"
 #include "core/render/Canvas.h"
 #include "core/render/Painter.h"
+#include "games/sa/PauseBackdrop.h"
 
 namespace parallax::sa::brightness
 {
@@ -53,6 +54,9 @@ namespace parallax::sa::brightness
 
         RwCamera* __cdecl ShowFrame(RwCamera* camera)
         {
+            // The game has already ended the D3D scene, but the back buffer has not
+            // been presented/discarded yet. Capture here even if SALF bypasses renderEffectsEvent.
+            pause_backdrop::OnFrameFinished();
             const float factor = Factor();
             // The game has already finished drawing with this camera, so drawing is opened once more.
             if (factor != 1.0f && RwCameraBeginUpdate(camera))
@@ -82,9 +86,11 @@ namespace parallax::sa::brightness
         if (!ShowFrameHook())
         {
             // The game's own gamma is left alone, so the setting still works where gamma does.
-            log::Warning("Couldn't hook RsCameraShowRaster: brightness changes only the monitor's gamma");
+            log::Warning("Couldn't hook RsCameraShowRaster: brightness changes only the monitor's gamma; finished-frame backdrop unavailable");
             return;
         }
+
+        log::Info("Pause backdrop: finished-frame capture hook installed");
 
         SetGammaHook() = safetyhook::create_inline(reinterpret_cast<void*>(kSetGamma),
                                                    reinterpret_cast<void*>(&SetGamma));

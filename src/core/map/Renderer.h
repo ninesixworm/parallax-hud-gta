@@ -27,6 +27,9 @@ namespace parallax::map
         // Direct3D can't restart while something of the map lives in video memory. Call when the device is
         // lost, when it shuts down and when the map closes; the next Draw() makes it all again.
         void ReleaseVideoMemory();
+        // Low-end GPU mode: use a single-sample, capped render target and earlier mesh LODs.
+        void SetPerformanceMode(bool enabled);
+        void SetMapResolution(int value);
 
         // What the last picture took.
         struct Stats
@@ -92,9 +95,19 @@ namespace parallax::map
         void PrepareCover(IDirect3DDevice9* device, const Scene& scene, const Overlay& overlay);
         void DrawScene(IDirect3DDevice9* device, const Scene& scene, const Overlay& overlay, const Camera& camera);
 
+        struct LineBounds
+        {
+            float low[3]{};
+            float high[3]{};
+        };
+        std::vector<LineBounds> lineBounds_;
+        std::optional<std::uint32_t> boundsVersion_;
+        std::vector<const Line*> visibleLines_;
         Stats stats_;
         GpuClock gpu_;
         std::optional<Picture> picture_;
+        bool performance_ = true;
+        int mapResolution_ = 1;
         bool pictureFailed_ = false; // the map is drawn right onto the screen then
         ComPtr<IDirect3DTexture9> cover_;
         std::uint32_t coverVersion_ = 0; // of the texture

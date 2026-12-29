@@ -1,0 +1,21 @@
+name: GInput Performance Build
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  win32:
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@v7
+      - uses: microsoft/setup-msbuild@v3
+      - name: Compile and package 32-bit ASI
+        shell: pwsh
+        run: ./BUILD_GINPUT.ps1
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ParallaxHUD-GInput-Performance
+          path: dist/ParallaxHUD_GInput_Performance_v0.2.0-beta4.3.zip
+          if-no-files-found: error

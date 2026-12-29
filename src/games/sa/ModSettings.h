@@ -17,6 +17,11 @@ namespace parallax::sa::mod_settings
     void SetMenuLanguage(Menus language);
 
     // The map hides the places where the player has never been.
+    int MapResolution();
+    void SetMapResolution(int value);
+    bool MapPerformance();
+    void SetMapPerformance(bool on);
+
     bool MapFog();
     void SetMapFog(bool on);
 

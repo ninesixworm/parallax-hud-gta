@@ -8,7 +8,7 @@ namespace parallax
 {
     // The single place where the mod version is defined. Follows Semantic Versioning;
     // "-dev" marks builds made between releases.
-    inline constexpr std::string_view kVersion = "0.2.0";
+    inline constexpr std::string_view kVersion = "0.2.0-ginput.4.3";
 
 #ifdef _DEBUG
     inline constexpr std::string_view kBuildConfiguration = "Debug";

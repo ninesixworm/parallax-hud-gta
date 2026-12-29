@@ -17,6 +17,7 @@
 #include <vector>
 
 #include "core/Input.h"
+#include "games/sa/Controller.h"
 #include "core/Log.h"
 #include "core/Module.h"
 #include "core/map/Camera.h"
@@ -137,24 +138,34 @@ namespace parallax::sa::map_screen
                                           "ВЫБРАТЬ"};
             static constexpr Text kBack{"BACK", "RETOUR", "ZURÜCK", "INDIETRO", "ATRÁS", "НАЗАД", "НАЗАД"};
 
+            using controller::Button;
+            static constexpr Text kPan{"PAN", "DÉPLACER", "VERSCHIEBEN", "SPOSTA", "MOVER", "ПЕРЕМІСТИТИ", "ПЕРЕМЕСТИТЬ"};
+            static constexpr Text kZoom{"ZOOM", "ZOOM", "ZOOM", "ZOOM", "ZOOM", "МАСШТАБ", "МАСШТАБ"};
+            static constexpr Text kNavigate{"BROWSE", "PARCOURIR", "BLÄTTERN", "SFOGLIA", "EXPLORAR", "ПЕРЕГЛЯД", "ПРОСМОТР"};
             const bool flat = state.motion.IsFlat();
             std::vector<Prompt> prompts;
-            if (!state.marks.All().empty())
+            if (controller::UsingPad())
             {
-                prompts.push_back({kIndex, "TAB"});
+                if (!state.index.IsOpen()) prompts.push_back({kPan, nullptr, Button::LeftStick});
+                else prompts.push_back({kNavigate, nullptr, Button::NavDown});
+                prompts.push_back({kZoom, nullptr, Button::RightStickY});
+            }
+            if (!state.marks.All().empty() && (!controller::UsingPad() || !state.index.IsOpen()))
+            {
+                prompts.push_back({kIndex, "TAB", Button::Right});
             }
             if (!game_info::MarksHidden())
             {
-                prompts.push_back({kCenter, "C"});
+                prompts.push_back({kCenter, "C", Button::LS});
             }
-            prompts.push_back({flat ? kSpaceView : kFlatView, "T"});
+            prompts.push_back({flat ? kSpaceView : kFlatView, "T", Button::RS});
             if (!flat)
             {
-                prompts.push_back({kTurn, "Q / E"});
+                prompts.push_back({kTurn, "Q / E", Button::RightStickX});
             }
             if (state.overlay.HasTerritories())
             {
-                prompts.push_back({mod_settings::MapTerritories() ? kHideTerritories : kShowTerritories, "G"});
+                prompts.push_back({mod_settings::MapTerritories() ? kHideTerritories : kShowTerritories, "G", Button::LB});
             }
             if (state.index.IsOpen() && !state.index.Place())
             {
@@ -325,12 +336,34 @@ namespace parallax::sa::map_screen
             const float seconds = SecondsBetween(state.openedAt, Clock::now());
             log::Info("Map closed after {:.0f} s, {:.0f} frames per second", seconds,
                       static_cast<float>(state.frames) / std::max(seconds, 0.001f));
+            if (!state.movingMs.empty())
+            {
+                auto samples = state.movingMs;
+                std::ranges::sort(samples);
+                float sum = 0;
+                int slow = 0;
+                for (const float ms : samples) { sum += ms; if (ms > 33.33f) ++slow; }
+                log::Info("Moving map: {} frames, mean {:.2f} ms, p95 {:.2f} ms, max {:.2f} ms, >33ms {}, GPU last {:.2f} ms",
+                          samples.size(), sum / samples.size(), samples[(samples.size()-1)*95/100],
+                          samples.back(), slow, state.renderer.GpuMilliseconds());
+            }
         }
     }
 
     void Install()
     {
         map_icons::Install();
+        // The baker validates/builds the persistent file on its worker. D3D resources
+        // must be created on the game thread, before the player requests the map.
+        plugin::Events::gameProcessEvent += []
+        {
+            auto& state = Current();
+            if (!state.scene && !state.failed && map_baking::SceneFile() && Device())
+            {
+                log::Info("Map: preloading cached scene");
+                HasScene();
+            }
+        };
         ShowFrameEvent().before += [] { HideMenuFromLimiters(); };
         ShowFrameEvent().after += [] { ShowMenuAgain(); };
         plugin::Events::d3dLostEvent += [] { Current().renderer.ReleaseVideoMemory(); };
@@ -362,6 +395,10 @@ namespace parallax::sa::map_screen
             state.motion.JumpTo(player.x, player.y, kOpeningDistance, state.scene->heights);
         }
         state.open = true;
+        state.renderer.SetMapResolution(mod_settings::MapResolution());
+        state.lastCamera = {};
+        state.movingMs.clear();
+        state.movingMs.reserve(36000);
         state.mouseX = std::clamp(FrontEndMenuManager.m_nMouseTempPosX, 0, static_cast<int>(SCREEN_WIDTH));
         state.mouseY = std::clamp(FrontEndMenuManager.m_nMouseTempPosY, 0, static_cast<int>(SCREEN_HEIGHT));
         state.mousePoints = false;
@@ -404,8 +441,8 @@ namespace parallax::sa::map_screen
         }
         state.open = false;
         RestoreFrameLimiter(state);
-        state.renderer.ReleaseVideoMemory();
         LogClosed(state);
+        // Keep render targets and scene resources warm until device loss or shutdown.
     }
 
     bool IsOpen()
@@ -442,14 +479,18 @@ namespace parallax::sa::map_screen
         }
 
         const Clock::time_point now = Clock::now();
-        state.frameSeconds = std::clamp(SecondsBetween(state.drawnAt, now), 0.0001f, 0.1f);
+        const float frameSeconds = SecondsBetween(state.drawnAt, now);
+        state.frameSeconds = std::clamp(frameSeconds, 0.0001f, 0.1f);
         state.drawnAt = now;
         ++state.frames;
         state.motion.Update(state.frameSeconds, state.scene->heights);
 
         const map::Camera camera = map::MakeCamera(state.motion.Current(), state.motion.Ground(), Aspect(),
                                                    state.scene->heights);
-        const map::Vector place = PlaceUnderCursor(state);
+        const map::Vector place = map::PickGround(camera, Cursor(state), state.scene->heights.surface);
+        if (state.frames > 1 && state.lastCamera != camera.combined && input::WindowFocused() &&
+            frameSeconds > 0.0f && frameSeconds < 1.0f && state.movingMs.size() < 36000)
+            state.movingMs.push_back(frameSeconds * 1000.0f);
         const District* district = DistrictAt(state, place);
         state.overlay.ShowBorder(district);
         FollowWaypoint(state);

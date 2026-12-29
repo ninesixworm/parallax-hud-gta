@@ -85,6 +85,7 @@ namespace parallax::sa
         ground_ = &ground;
         fog_ = &fog;
         bordered_ = nullptr;
+        borderCache_.clear();
         border_.clear();
         route_.clear();
         territories_ = ReadTerritories();
@@ -200,10 +201,13 @@ namespace parallax::sa
         border_.clear();
         if (district && district->kind != District::Kind::State)
         {
-            for (const std::vector<map::GroundPoint>& line : districts_->BordersOf(*district))
+            auto [cached, added] = borderCache_.try_emplace(district);
+            if (added)
             {
-                border_.push_back({map::LayOnGround(line, true, *ground_), true, 0xF4FFFFFF, 3.4f, 7.0f});
+                for (const std::vector<map::GroundPoint>& line : districts_->BordersOf(*district))
+                    cached->second.push_back({map::LayOnGround(line, true, *ground_), true, 0xF4FFFFFF, 3.4f, 7.0f});
             }
+            border_ = cached->second;
         }
         CollectLines();
     }

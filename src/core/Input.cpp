@@ -1,4 +1,5 @@
 #include "core/Input.h"
+#include "games/sa/Controller.h"
 
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -141,6 +142,7 @@ namespace parallax::input
         keys.repeated.fill(false);
         keys.released.fill(false);
         keys.wheel = 0.0f;
+        sa::controller::Consume();
     }
 
     bool WindowFocused()

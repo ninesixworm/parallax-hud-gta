@@ -389,7 +389,7 @@ namespace parallax::map
         }
 
         // Lines lie on top of roads. What is behind a building shines through it, so a line is never lost.
-        void DrawLines(IDirect3DDevice9* device, const Camera& camera, const std::vector<Line>& lines,
+        void DrawLines(IDirect3DDevice9* device, const Camera& camera, std::span<const Line* const> lines,
                        Renderer::Stats& stats)
         {
             D3DVIEWPORT9 viewport{};
@@ -434,8 +434,9 @@ namespace parallax::map
                 vertices.clear();
                 indices.clear();
             };
-            for (const Line& line : lines)
+            for (const Line* entry : lines)
             {
+                const Line& line = *entry;
                 // Indices have 16 bits, so many lines need more than one call.
                 constexpr std::size_t kMost = 0xFFFF;
                 if (vertices.size() + (line.points.size() + 1) * kBandEdges > kMost)
@@ -447,8 +448,8 @@ namespace parallax::map
             drawAll();
         }
 
-        // Fills the screen with a picture of the same size, pixel by pixel.
-        void ShowPicture(IDirect3DDevice9* device, IDirect3DTexture9* picture, float width, float height)
+        // Fills the screen with the cached map picture; upscale only when the performance target is smaller.
+        void ShowPicture(IDirect3DDevice9* device, IDirect3DTexture9* picture, float width, float height, bool filtered)
         {
             struct Corner
             {
@@ -483,9 +484,10 @@ namespace parallax::map
             {
                 device->SetTextureStageState(0, state, value);
             }
-            constexpr std::pair<D3DSAMPLERSTATETYPE, DWORD> kSamplerStates[] = {
+            const std::pair<D3DSAMPLERSTATETYPE, DWORD> kSamplerStates[] = {
                 {D3DSAMP_ADDRESSU, D3DTADDRESS_CLAMP}, {D3DSAMP_ADDRESSV, D3DTADDRESS_CLAMP},
-                {D3DSAMP_MAGFILTER, D3DTEXF_POINT},    {D3DSAMP_MINFILTER, D3DTEXF_POINT},
+                {D3DSAMP_MAGFILTER, filtered ? D3DTEXF_LINEAR : D3DTEXF_POINT},
+                {D3DSAMP_MINFILTER, filtered ? D3DTEXF_LINEAR : D3DTEXF_POINT},
                 {D3DSAMP_MIPFILTER, D3DTEXF_NONE},     {D3DSAMP_SRGBTEXTURE, FALSE},
             };
             for (const auto& [state, value] : kSamplerStates)
@@ -559,38 +561,73 @@ namespace parallax::map
     void Renderer::ReleaseVideoMemory()
     {
         picture_.reset();
+        pictureFailed_ = false;
         gpu_ = {};
         gameStates_.Reset();
         cover_.Reset();
         buriedTiles_.clear(); // so that the next Draw() makes the cover again
+        boundsVersion_.reset();
+        lineBounds_.clear();
+        visibleLines_.clear();
+    }
+
+    void Renderer::SetPerformanceMode(bool enabled)
+    {
+        if (performance_ != enabled)
+        {
+            performance_ = enabled;
+            picture_.reset();
+            pictureFailed_ = false;
+            mostSamples_ = 8;
+            gpu_ = {};
+        }
+    }
+
+    void Renderer::SetMapResolution(int value)
+    {
+        value = std::clamp(value, 0, 3);
+        if (mapResolution_ != value) { mapResolution_ = value; picture_.reset(); pictureFailed_ = false; }
+        SetPerformanceMode(value != 3);
     }
 
     bool Renderer::PreparePicture(IDirect3DDevice9* device, const D3DSURFACE_DESC& screen)
     {
-        if (picture_ && picture_->width == screen.Width && picture_->height == screen.Height)
+        UINT width = screen.Width, height = screen.Height;
+        if (performance_)
         {
-            return true;
+            // Cap ONLY the world-map image. Prompts, labels and blips still render at native resolution.
+            const float target = mapResolution_ == 0 ? 540.0f : mapResolution_ == 1 ? 720.0f : 900.0f;
+            const float scale = std::min(1.0f, target / std::max(1u, height));
+            width = std::max(1u, static_cast<UINT>(std::lround(width * scale)));
+            height = std::max(1u, static_cast<UINT>(std::lround(height * scale)));
         }
+        if (picture_ && picture_->width == width && picture_->height == height)
+            return true;
         picture_.reset();
         if (pictureFailed_)
-        {
             return false;
-        }
-        for (int samples = mostSamples_; samples >= 1; samples /= 2)
+        for (int samples = performance_ ? 1 : mostSamples_; samples >= 1; samples /= 2)
         {
             Picture picture;
-            picture.width = screen.Width;
-            picture.height = screen.Height;
+            picture.width = width;
+            picture.height = height;
             picture.samples = samples;
             const auto type = samples > 1 ? static_cast<D3DMULTISAMPLE_TYPE>(samples) : D3DMULTISAMPLE_NONE;
-            if (SUCCEEDED(device->CreateRenderTarget(screen.Width, screen.Height, screen.Format, type, 0, FALSE,
-                                                     &picture.color, nullptr)) &&
-                SUCCEEDED(device->CreateDepthStencilSurface(screen.Width, screen.Height, D3DFMT_D24S8, type, 0, TRUE,
-                                                            &picture.depth, nullptr)) &&
-                SUCCEEDED(device->CreateTexture(screen.Width, screen.Height, 1, D3DUSAGE_RENDERTARGET, screen.Format,
-                                                D3DPOOL_DEFAULT, &picture.result, nullptr)))
+            if (FAILED(device->CreateTexture(width, height, 1, D3DUSAGE_RENDERTARGET, screen.Format,
+                                             D3DPOOL_DEFAULT, &picture.result, nullptr)))
+                continue;
+            // With one sample render directly to the final texture, avoiding an extra full-frame
+            // render-target allocation and StretchRect GPU copy on each pan/zoom frame.
+            const HRESULT color = samples == 1
+                ? picture.result->GetSurfaceLevel(0, &picture.color)
+                : device->CreateRenderTarget(width, height, screen.Format, type, 0, FALSE,
+                                             &picture.color, nullptr);
+            if (SUCCEEDED(color) &&
+                SUCCEEDED(device->CreateDepthStencilSurface(width, height, D3DFMT_D24S8, type, 0, TRUE,
+                                                            &picture.depth, nullptr)))
             {
-                log::Info("Map: {} samples for a pixel", samples);
+                log::Info("Map: {}x{}, {} samples, {} mode", width, height, samples,
+                          performance_ ? "performance" : "quality");
                 picture_ = std::move(picture);
                 return true;
             }
@@ -703,7 +740,7 @@ namespace parallax::map
     bool Renderer::DrawPicture(IDirect3DDevice9* device, const Scene& scene, const Overlay& overlay, const Camera& camera)
     {
         const Content content{camera.combined, overlay.linesVersion, overlay.coverVersion};
-        if (picture_ && picture_->content != content)
+        if (!performance_ && picture_ && picture_->content != content)
         {
             AdaptSmoothness();
         }
@@ -721,16 +758,22 @@ namespace parallax::map
             ComPtr<IDirect3DSurface9> screenDepth;
             device->GetDepthStencilSurface(&screenDepth);
             // Setting a target also resets the viewport to the whole surface.
-            device->SetRenderTarget(0, picture_->color.Get());
-            device->SetDepthStencilSurface(picture_->depth.Get());
-            DrawScene(device, scene, overlay, camera);
+            device->SetTexture(0, nullptr);
+            device->SetTexture(1, nullptr);
+            device->SetDepthStencilSurface(nullptr);
+            const bool ok = SUCCEEDED(device->SetRenderTarget(0, picture_->color.Get())) &&
+                            SUCCEEDED(device->SetDepthStencilSurface(picture_->depth.Get()));
+            if (ok)
+                DrawScene(device, scene, overlay, camera);
+            device->SetDepthStencilSurface(nullptr);
             device->SetRenderTarget(0, screen.Get());
             device->SetDepthStencilSurface(screenDepth.Get());
             device->SetViewport(&viewport);
 
             ComPtr<IDirect3DSurface9> result;
-            if (FAILED(picture_->result->GetSurfaceLevel(0, &result)) ||
-                FAILED(device->StretchRect(picture_->color.Get(), nullptr, result.Get(), nullptr, D3DTEXF_NONE)))
+            if (!ok || (picture_->samples > 1 &&
+                (FAILED(picture_->result->GetSurfaceLevel(0, &result)) ||
+                FAILED(device->StretchRect(picture_->color.Get(), nullptr, result.Get(), nullptr, D3DTEXF_NONE)))))
             {
                 log::Warning("Map: the picture couldn't be copied");
                 pictureFailed_ = true;
@@ -740,7 +783,8 @@ namespace parallax::map
             picture_->content = content;
         }
         ShowPicture(device, picture_->result.Get(), static_cast<float>(description.Width),
-                    static_cast<float>(description.Height));
+                    static_cast<float>(description.Height),
+                    picture_->width != description.Width || picture_->height != description.Height);
         return true;
     }
 
@@ -753,8 +797,10 @@ namespace parallax::map
         SetStates(device, camera);
         SetCover(device, camera, cover_.Get());
 
-        std::array<std::vector<const Tile*>, static_cast<std::size_t>(Detail::Count)> visible;
-        std::array<std::vector<const Tile*>, static_cast<std::size_t>(Detail::Count)> clear; // not under the cover
+        static std::array<std::vector<const Tile*>, static_cast<std::size_t>(Detail::Count)> visible;
+        static std::array<std::vector<const Tile*>, static_cast<std::size_t>(Detail::Count)> clear;
+        for (auto& list : visible) list.clear();
+        for (auto& list : clear) list.clear();
         for (std::size_t i = 0; i < scene.tiles.size(); ++i)
         {
             const Tile& tile = scene.tiles[i];
@@ -773,16 +819,17 @@ namespace parallax::map
         const auto fadeOut = [&camera](float from, float to)
         { return std::clamp((to - camera.distance) / (to - from), 0.0f, 1.0f); };
         const float thin = fadeOut(800.0f, 1800.0f);
-        const float lines = fadeOut(500.0f, 800.0f);
-        const float stripes = fadeOut(1600.0f, 2800.0f);
+        const float lines = (performance_ && mapResolution_ == 0) ? 0.0f : fadeOut(500.0f, 800.0f);
+        const float stripes = (performance_ && mapResolution_ == 0) ? 0.0f : fadeOut(1600.0f, 2800.0f);
         const float wide = 1.0f - fadeOut(3200.0f, 4000.0f);
         const float narrow = wide < 1.0f ? 1.0f : 0.0f;
         // A road behind the edge of a hill or in a cutting shines through the land, as long as no more than
         // this many meters of it are in the way. Its line stays whole from every side.
         constexpr float kHillShift = 16.0f;
-        const float hidden = stencil ? 0.4f * narrow : 0.0f;
-        constexpr float kSimpleFrom = 1500.0f;
-        constexpr float kFarFrom = 3600.0f;
+        // Skip the expensive additional underground-road pass in performance mode.
+        const float hidden = stencil && !performance_ ? 0.4f * narrow : 0.0f;
+        const float kSimpleFrom = (performance_ && mapResolution_ == 0) ? 650.0f : 1500.0f;
+        const float kFarFrom = (performance_ && mapResolution_ == 0) ? 2200.0f : 3600.0f;
         const Detail detail = camera.distance > kFarFrom      ? Detail::Far
                               : camera.distance > kSimpleFrom ? Detail::Simple
                                                               : Detail::Full;
@@ -828,9 +875,41 @@ namespace parallax::map
         {
             DrawBackground(device, scene, camera, stats_);
         }
-        DrawBars(device, scene, buriedBars_, camera, stats_);
+        if (!performance_ || mapResolution_ != 0 || camera.distance < 650.0f)
+            DrawBars(device, scene, buriedBars_, camera, stats_);
         SetCover(device, camera, nullptr);
-        DrawLines(device, camera, overlay.lines, stats_);
+        // Overlay coordinates change only with the selected district, route or gang overlay.
+        // Avoid tessellating all of San Andreas on every close-up pan.
+        if (boundsVersion_ != overlay.linesVersion || lineBounds_.size() != overlay.lines.size())
+        {
+            boundsVersion_ = overlay.linesVersion;
+            lineBounds_.resize(overlay.lines.size());
+            for (std::size_t i = 0; i < overlay.lines.size(); ++i)
+            {
+                const auto& points = overlay.lines[i].points;
+                if (points.empty()) continue;
+                const auto& first = points.front();
+                auto& b = lineBounds_[i];
+                b = {{first.x, first.y, first.z}, {first.x, first.y, first.z}};
+                for (const auto& point : points)
+                {
+                    b.low[0] = std::min(b.low[0], point.x); b.high[0] = std::max(b.high[0], point.x);
+                    b.low[1] = std::min(b.low[1], point.y); b.high[1] = std::max(b.high[1], point.y);
+                    b.low[2] = std::min(b.low[2], point.z); b.high[2] = std::max(b.high[2], point.z);
+                }
+            }
+        }
+        visibleLines_.clear();
+        for (std::size_t i = 0; i < overlay.lines.size(); ++i)
+        {
+            if (overlay.lines[i].points.size() < 2) continue;
+            auto b = lineBounds_[i];
+            const float pad = std::max(500.0f, camera.distance * 0.12f);
+            for (int axis = 0; axis < 3; ++axis) { b.low[axis] -= pad; b.high[axis] += pad; }
+            if (!performance_ || InView(camera, b.low, b.high))
+                visibleLines_.push_back(&overlay.lines[i]);
+        }
+        DrawLines(device, camera, visibleLines_, stats_);
         gpu_.Stop();
     }
 

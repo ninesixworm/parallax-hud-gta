@@ -12,6 +12,7 @@
 #include <span>
 
 #include "core/Input.h"
+#include "games/sa/Controller.h"
 #include "core/Log.h"
 #include "core/render/Canvas.h"
 #include "core/render/Color.h"
@@ -216,6 +217,7 @@ namespace parallax::sa::start_screen
 
         void OpenScreen(Screen screen)
         {
+            input::Consume();
             const Screen previous = gScreen;
             gScreen = screen;
             gScreenShownAt = Clock::now();
@@ -276,12 +278,12 @@ namespace parallax::sa::start_screen
             }
 
             // The keyboard is read directly (core/Input); the game's own input is off for the hidden player.
-            const bool enter = input::Pressed(VK_RETURN);
+            const bool enter = controller::MenuPressed(VK_RETURN);
             // Esc works as Back too; over the panorama it never opens the pause menu (see PauseMenu.cpp).
-            const bool back = input::Pressed(VK_BACK) || input::Pressed(VK_ESCAPE);
-            const bool settings = input::Pressed('Z');
-            const bool load = input::Pressed('L');
-            const bool newGame = input::Pressed('N');
+            const bool back = controller::MenuPressed(VK_BACK) || controller::MenuPressed(VK_ESCAPE);
+            const bool settings = controller::MenuPressed('Z');
+            const bool load = controller::MenuPressed('L');
+            const bool newGame = controller::MenuPressed('N');
 
             if (gExit != Exit::None)
             {
@@ -340,10 +342,10 @@ namespace parallax::sa::start_screen
 
             case Screen::Load:
                 if (const std::optional<load_screen::Action> action =
-                        load_screen::HandleInput({.up = input::PressedOrRepeated(VK_UP),
-                                                  .down = input::PressedOrRepeated(VK_DOWN),
+                        load_screen::HandleInput({.up = controller::MenuRepeat(VK_UP),
+                                                  .down = controller::MenuRepeat(VK_DOWN),
                                                   .accept = enter,
-                                                  .remove = input::Pressed(VK_DELETE),
+                                                  .remove = controller::MenuPressed(VK_DELETE),
                                                   .back = back}))
                 {
                     if (action->kind == load_screen::Action::Kind::Load)

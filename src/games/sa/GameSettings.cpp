@@ -424,6 +424,25 @@ namespace parallax::sa::game_settings
                 .set = [](int value) { mod_settings::SetMapFog(value != 0); },
                 .restore = [] { mod_settings::SetMapFog(true); },
             },
+            Option{
+                .label = {"Map Performance", "Performance de la carte", "Kartenleistung", "Prestazioni mappa",
+                          "Rendimiento del mapa", "Продуктивність карти", "Производительность карты"},
+                .description = {
+                    "Reduce 3D map rendering cost. Labels and icons remain full resolution.",
+                    "Réduit le coût du rendu 3D. Textes et icônes restent nets.",
+                    "Verringert den Aufwand der 3D-Karte. Texte und Symbole bleiben scharf.",
+                    "Riduce il costo della mappa 3D. Testo e icone restano nitidi.",
+                    "Reduce el coste del mapa 3D. Textos e iconos siguen nítidos.",
+                    "Зменшує навантаження 3D-карти. Текст і значки залишаються чіткими.",
+                    "Снижает нагрузку 3D-карты. Текст и значки остаются чёткими.",
+                },
+                .kind = Kind::Choice,
+                .get = mod_settings::MapResolution,
+                .set = mod_settings::SetMapResolution,
+                .restore = [] { mod_settings::SetMapResolution(1); },
+                .count = [] { return 4; },
+                .choiceName = [](int value) -> std::string { return std::array{"540p", "720p", "900p", "Native"}[std::clamp(value, 0, 3)]; },
+            },
         };
 
         constexpr std::array kGalleryOptions{

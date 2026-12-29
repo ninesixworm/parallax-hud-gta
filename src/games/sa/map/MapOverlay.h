@@ -5,6 +5,7 @@
 
 #include <chrono>
 #include <vector>
+#include <unordered_map>
 
 #include "core/map/HeightGrid.h"
 #include "core/map/Overlay.h"
@@ -54,6 +55,7 @@ namespace parallax::sa
         const Fog* fog_ = nullptr;
         const District* bordered_ = nullptr;
         std::vector<map::Line> border_;
+        std::unordered_map<const District*, std::vector<map::Line>> borderCache_;
         std::vector<map::Line> route_;
         std::vector<Territory> territories_;
         bool showTerritories_ = true;

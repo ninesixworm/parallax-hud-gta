@@ -53,6 +53,7 @@ namespace parallax::sa::map_screen
         Clock::time_point openedAt;
         Clock::time_point drawnAt;
         float frameSeconds = 0.0f;
+        std::vector<float> movingMs;
         int frames = 0; // since the map opened
         int mouseX = 0;
         int mouseY = 0;

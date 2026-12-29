@@ -7,7 +7,7 @@
 #include <plugin.h>
 #include <CAudioEngine.h>
 #include <CMenuManager.h>
-#include <CPad.h>
+#include "games/sa/Controller.h"
 #include <eAudioEvents.h>
 #include <extensions/Screen.h>
 
@@ -185,32 +185,28 @@ namespace parallax::sa::map_screen
             ActOnIndex(state, back && state.index.Back(), AE_FRONTEND_BACK);
         }
 
-        void HandleIndexPad(State& state)
+        void HandleIndexPad(State& state, bool wasOpen)
         {
-            const CPad* pad = CPad::GetPad(0);
-            const CControllerState& now = pad->NewState;
-            const CControllerState& before = pad->OldState;
-            const auto pressed = [&](short CControllerState::*button) { return now.*button != 0 && before.*button == 0; };
-
-            const bool right = pressed(&CControllerState::DPadRight);
-            const bool left = pressed(&CControllerState::DPadLeft);
-            const bool choose = pressed(&CControllerState::ButtonCross);
-            const int step = (pressed(&CControllerState::DPadDown) ? 1 : 0) - (pressed(&CControllerState::DPadUp) ? 1 : 0);
-            if (right || left || choose || step != 0)
+            using controller::Button;
+            const bool right = controller::Pressed(Button::Right);
+            const bool left = controller::Pressed(Button::Left);
+            const bool choose = controller::Pressed(Button::A);
+            if (!wasOpen)
             {
-                state.mousePoints = false;
-            }
-            if (!state.index.IsOpen())
-            {
-                ActOnIndex(state, right && state.index.Open(), AE_FRONTEND_SELECT);
+                if (right)
+                {
+                    state.mousePoints = false;
+                    ActOnIndex(state, state.index.Open(), AE_FRONTEND_SELECT);
+                }
                 return;
             }
+            const int step = (controller::Repeat(Button::NavDown) ? 1 : 0) -
+                             (controller::Repeat(Button::NavUp) ? 1 : 0);
+            if (right || left || choose || step != 0)
+                state.mousePoints = false;
             ActOnIndex(state, step != 0 && state.index.Move(step), AE_FRONTEND_HIGHLIGHT);
-            if (right || choose)
-            {
-                EnterIndex(state);
-            }
-            ActOnIndex(state, left && state.index.Back(), AE_FRONTEND_BACK);
+            if (right || choose) EnterIndex(state);
+            else if (left) ActOnIndex(state, state.index.Back(), AE_FRONTEND_BACK);
         }
 
         // A click counts when the button goes down: nothing in the index can be dragged.
@@ -347,42 +343,25 @@ namespace parallax::sa::map_screen
             Zoom(state, notches * kZoomPerNotch);
         }
 
-        // The left stick moves the map, the right one turns and zooms it, and the triggers zoom too. The buttons are
-        // the same as in GTA 6: pressing the left stick goes to the player, pressing the right one switches between
-        // 2D and 3D, Square sets the waypoint. L1 hides the territories of the gangs.
-        void HandleGamepad(State& state)
+        // Left stick pans, right stick rotates and zooms; triggers also zoom.
+        // A chooses the waypoint or the highlighted index entry, B goes back (PauseMenu).
+        void HandleGamepad(State& state, bool indexWasOpen)
         {
-            // While a menu is open, the game keeps the keyboard and the mouse out of this state.
-            const CPad* pad = CPad::GetPad(0);
-            const CControllerState& now = pad->NewState;
-            const CControllerState& before = pad->OldState;
-            const auto stick = [](short value) { return std::clamp(static_cast<float>(value) / 128.0f, -1.0f, 1.0f); };
-
-            if (now.LeftStickX != 0 || now.LeftStickY != 0)
-            {
-                state.mousePoints = false;
-                Move(state, stick(now.LeftStickX), -stick(now.LeftStickY));
-            }
-            Turn(state, stick(now.RightStickX));
-            const float away = stick(now.RightStickY) + Direction(now.LeftShoulder2 != 0, now.RightShoulder2 != 0);
+            using controller::Button;
+            if (!controller::UsingPad()) return;
+            state.mousePoints = false;
+            if (!state.index.IsOpen() && !indexWasOpen)
+                Move(state, controller::LeftX(), -controller::LeftY());
+            Turn(state, controller::RightX());
+            const float away = controller::RightY() +
+                Direction(controller::Down(Button::LT), controller::Down(Button::RT));
             Zoom(state, std::clamp(away, -1.0f, 1.0f) * kZoomSpeed * state.frameSeconds);
-
-            if (now.ShockButtonL != 0 && before.ShockButtonL == 0)
-            {
-                CenterOnPlayer(state);
-            }
-            if (now.ShockButtonR != 0 && before.ShockButtonR == 0)
-            {
-                ToggleFlatView(state);
-            }
-            if (now.LeftShoulder1 != 0 && before.LeftShoulder1 == 0)
-            {
-                ToggleTerritories(state);
-            }
-            if (now.ButtonSquare != 0 && before.ButtonSquare == 0)
-            {
+            if (controller::Pressed(Button::LS)) CenterOnPlayer(state);
+            if (controller::Pressed(Button::RS)) ToggleFlatView(state);
+            if (controller::Pressed(Button::LB)) ToggleTerritories(state);
+            if (!indexWasOpen && !state.index.IsOpen() &&
+                (controller::Pressed(Button::A) || controller::Pressed(Button::X)))
                 ToggleWaypoint(state);
-            }
         }
     }
 
@@ -423,9 +402,10 @@ namespace parallax::sa::map_screen
     {
         HandleMouse(state);
         HandleIndexKeys(state);
-        HandleIndexPad(state);
+        const bool indexWasOpen = state.index.IsOpen();
+        HandleIndexPad(state, indexWasOpen);
         HandleKeyboard(state);
-        HandleGamepad(state);
+        HandleGamepad(state, indexWasOpen);
     }
 
     bool LeaveList(State& state)

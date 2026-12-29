@@ -11,6 +11,7 @@
 #include "core/render/Geometry.h"
 #include "core/render/Painter.h"
 #include "games/sa/Localization.h"
+#include "games/sa/Controller.h"
 
 namespace parallax::sa::widgets
 {
@@ -28,14 +29,20 @@ namespace parallax::sa::widgets
     {
         localization::Text label;
         const char* key = nullptr;
+        controller::Button button = controller::Button::None;
     };
 
+    void Install();
+
+    // Full controller illustration, fitted without stretching. Uses GInput's button style.
+    bool DrawControllerPicture(render::Painter& painter, const render::Rect& bounds, float opacity);
+
     // Width of a key cap with this key's name.
-    float KeyWidth(const render::Painter& painter, const char* key);
+    float KeyWidth(const render::Painter& painter, const char* key, controller::Button button = controller::Button::None);
 
     // A key cap with its right edge at `right` and its vertical center at `centerY`: a white rounded
     // box with a dark ring and the key's name, as GTA draws them. Returns its width.
-    float DrawKey(render::Painter& painter, float right, float centerY, const char* key, float opacity);
+    float DrawKey(render::Painter& painter, float right, float centerY, const char* key, float opacity, controller::Button button = controller::Button::None);
 
     // Prompts in a row, right-aligned at the bottom right: "LABEL [KEY]   LABEL [KEY] ...".
     // `margin` is the distance from the screen's right and bottom edges.

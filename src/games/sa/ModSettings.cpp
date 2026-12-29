@@ -23,6 +23,8 @@ namespace parallax::sa::mod_settings
         struct Settings
         {
             bool mapFog = true;
+            bool mapPerformance = true;
+            int mapResolution = 1;
             bool mapTerritories = true;
             Menus menuLanguage = Menus::LikeGame;
         };
@@ -57,6 +59,10 @@ namespace parallax::sa::mod_settings
                 }
             };
             read("mapFog", settings.mapFog);
+            read("mapPerformance", settings.mapPerformance);
+            if (const auto it = root.find("mapResolution"); it != root.end() && it->is_number_integer())
+                settings.mapResolution = std::clamp(it->get<int>(), 0, 3);
+            else if (!settings.mapPerformance) settings.mapResolution = 3;
             read("mapTerritories", settings.mapTerritories);
             if (const auto found = root.find("menuLanguage"); found != root.end() && found->is_string())
             {
@@ -71,7 +77,7 @@ namespace parallax::sa::mod_settings
 
         void Save(const Settings& settings)
         {
-            json root{{"mapFog", settings.mapFog}, {"mapTerritories", settings.mapTerritories}};
+            json root{{"mapFog", settings.mapFog}, {"mapTerritories", settings.mapTerritories}, {"mapPerformance", settings.mapPerformance}, {"mapResolution", settings.mapResolution}};
             if (settings.menuLanguage != Menus::LikeGame)
             {
                 root["menuLanguage"] = kLanguages[static_cast<std::size_t>(settings.menuLanguage)];
@@ -110,6 +116,19 @@ namespace parallax::sa::mod_settings
     void SetMenuLanguage(Menus language)
     {
         Change(&Settings::menuLanguage, language);
+    }
+
+    int MapResolution() { return Current().mapResolution; }
+    void SetMapResolution(int value) { Change(&Settings::mapResolution, std::clamp(value, 0, 3)); }
+
+    bool MapPerformance()
+    {
+        return Current().mapPerformance;
+    }
+
+    void SetMapPerformance(bool on)
+    {
+        Change(&Settings::mapPerformance, on);
     }
 
     bool MapFog()

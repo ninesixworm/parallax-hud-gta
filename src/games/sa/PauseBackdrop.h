@@ -1,8 +1,8 @@
 // The picture behind the pause menu: the last frame of the game, blurred and darkened.
 //
-// While a menu is open the game stops drawing the world, so the frame has to be taken before the menu
-// opens: Request() it, let the game draw one more frame, then open the menu. The frame is taken before
-// the HUD is drawn, so no blurred radar or money shows behind the menu.
+// A small GPU copy is kept just before presenting the completed game frame; opening the native pause menu reads and blurs it
+// once. Request() is the existing deferred keyboard/request capture path. FreezeLatest() also
+// handles native controller openings without keeping the simulation or world rendering running.
 //
 // The picture is kept in memory, and its texture is rebuilt when needed. It survives Alt+Tab and
 // resolution changes.
@@ -16,8 +16,14 @@ namespace parallax::sa::pause_backdrop
     // Registers the event handlers. Call once, after the game version check.
     void Install();
 
+    // Called by the shared frame-present hook after drawing ends, before presenting.
+    void OnFrameFinished();
+
     // Takes the next frame the game draws. Any previous picture is dropped.
     void Request();
+
+    // Use the last world frame when native pause opens, unless Request() already captured it.
+    void FreezeLatest();
 
     // True once the requested frame has been taken, or can't be.
     bool IsReady();

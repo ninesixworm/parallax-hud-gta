@@ -166,6 +166,7 @@
     </ClCompile>
     <ClCompile Include="Brightness.cpp" />
     <ClCompile Include="ControlsTab.cpp" />
+    <ClCompile Include="Controller.cpp" />
     <ClCompile Include="Fonts.cpp" />
     <ClCompile Include="FrameCapture.cpp" />
     <ClCompile Include="GameStart.cpp" />
@@ -238,6 +239,8 @@
     <ClInclude Include="..\..\core\Version.h" />
     <ClInclude Include="Brightness.h" />
     <ClInclude Include="ControlsTab.h" />
+    <ClInclude Include="Controller.h" />
+    <ClInclude Include="ControllerState.h" />
     <ClInclude Include="Fonts.h" />
     <ClInclude Include="FrameCapture.h" />
     <ClInclude Include="GameStart.h" />

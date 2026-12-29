@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "core/Input.h"
+#include "games/sa/Controller.h"
 #include "core/Log.h"
 #include "core/render/Canvas.h"
 #include "core/render/Color.h"
@@ -478,6 +479,7 @@ namespace parallax::sa::settings_screen
 
         void SwitchTab(int delta)
         {
+            input::Consume();
             CancelPending();
             State& state = Current();
             const int count = static_cast<int>(game_settings::Tabs().size());
@@ -518,12 +520,12 @@ namespace parallax::sa::settings_screen
                 radio_preview::Stop();
             }
 
-            const bool back = input::Pressed(VK_BACK) || input::Pressed(VK_ESCAPE);
+            const bool back = controller::MenuPressed(VK_BACK) || controller::MenuPressed(VK_ESCAPE);
             const Tab& tab = CurrentTab();
 
             if (state.confirm != Confirm::None)
             {
-                if (input::Pressed(VK_RETURN))
+                if (controller::MenuPressed(VK_RETURN))
                 {
                     if (state.confirm == Confirm::RestoreAll)
                     {
@@ -553,23 +555,23 @@ namespace parallax::sa::settings_screen
                 Close();
                 return;
             }
-            if (input::Pressed('Q'))
+            if (controller::MenuPressed('Q'))
             {
                 SwitchTab(-1);
                 return;
             }
-            if (input::Pressed('E'))
+            if (controller::MenuPressed('E'))
             {
                 SwitchTab(1);
                 return;
             }
-            if (input::Pressed('R'))
+            if (controller::MenuPressed('R'))
             {
                 CancelPending();
                 state.confirm = Confirm::RestoreAll;
                 return;
             }
-            if (input::Pressed(VK_DELETE))
+            if (controller::MenuPressed(VK_DELETE))
             {
                 CancelPending();
                 state.confirm = Confirm::RestoreTab;
@@ -584,12 +586,12 @@ namespace parallax::sa::settings_screen
             const int rows = RowCount(tab);
             if (rows > 0)
             {
-                if (input::PressedOrRepeated(VK_UP))
+                if (controller::MenuRepeat(VK_UP))
                 {
                     CancelPending();
                     state.row = (state.row - 1 + rows) % rows;
                 }
-                if (input::PressedOrRepeated(VK_DOWN))
+                if (controller::MenuRepeat(VK_DOWN))
                 {
                     CancelPending();
                     state.row = (state.row + 1) % rows;
@@ -601,19 +603,19 @@ namespace parallax::sa::settings_screen
             {
                 return;
             }
-            if (input::PressedOrRepeated(VK_LEFT))
+            if (controller::MenuRepeat(VK_LEFT))
             {
                 game_settings::Change(*option, option->get() - 1);
             }
-            else if (input::PressedOrRepeated(VK_RIGHT))
+            else if (controller::MenuRepeat(VK_RIGHT))
             {
                 game_settings::Change(*option, option->get() + 1);
             }
-            else if (input::Pressed(VK_RETURN) && option->apply)
+            else if (controller::MenuPressed(VK_RETURN) && option->apply)
             {
                 game_settings::Apply(*option);
             }
-            else if (input::Pressed(VK_RETURN) && option->kind != Kind::Slider)
+            else if (controller::MenuPressed(VK_RETURN) && option->kind != Kind::Slider)
             {
                 game_settings::Change(*option, option->get() + 1);
             }

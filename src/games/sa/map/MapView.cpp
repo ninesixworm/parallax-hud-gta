@@ -130,7 +130,7 @@ namespace parallax::sa::map_screen
             const float capHeight = style.font ? style.font->CapHeight(style.size) : 0.0f;
             for (auto prompt = prompts.rbegin(); prompt != prompts.rend(); ++prompt)
             {
-                const float keyWidth = prompt->key ? widgets::DrawKey(painter, right, centerY, prompt->key, 1.0f) : 0.0f;
+                const float keyWidth = widgets::DrawKey(painter, right, centerY, prompt->key, 1.0f, prompt->button);
                 painter.DrawOutlinedString({right - keyWidth - kPromptGap, centerY - capHeight * 0.5f},
                                            Tr(prompt->label), style, kOutline, TextAlign::Right);
                 centerY -= kPromptPitch;
@@ -287,7 +287,7 @@ namespace parallax::sa::map_screen
         float centerY = LowestPrompt(painter);
         for (auto prompt = view.prompts.rbegin(); prompt != view.prompts.rend(); ++prompt)
         {
-            const float keyWidth = prompt->key ? widgets::KeyWidth(painter, prompt->key) : 0.0f;
+            const float keyWidth = widgets::KeyWidth(painter, prompt->key, prompt->button);
             const float width = keyWidth + kPromptGap + painter.MeasureString(Tr(prompt->label), PromptStyle());
             areas.push_back({right - width, centerY - widgets::kKeyHeight * 0.5f, right, centerY + widgets::kKeyHeight * 0.5f});
             centerY -= kPromptPitch;

@@ -1,6 +1,7 @@
 #include "games/sa/PauseBackdrop.h"
 
 #include <plugin.h>
+#include <CMenuManager.h>
 
 #include <algorithm>
 #include <chrono>
@@ -13,6 +14,8 @@
 #include "core/render/Image.h"
 #include "core/render/Pixels.h"
 #include "games/sa/FrameCapture.h"
+#include "games/sa/Panorama.h"
+#include "games/sa/map/MapScreen.h"
 
 namespace parallax::sa::pause_backdrop
 {
@@ -24,9 +27,8 @@ namespace parallax::sa::pause_backdrop
 
         // A quarter of 1080p. After the blur there is no finer detail left to lose.
         constexpr int kFrameHeight = 270;
-        // Blur strength as a part of the picture's height: 18 pixels on a 1080p screen.
-        constexpr float kBlurSigma = 18.0f / 1080.0f;
-        constexpr float kColorFringes = 0.006f;
+        // A soft Gaussian blur, independent of screen size (24 pixels at 1080p).
+        constexpr float kBlurSigma = 24.0f / 1080.0f;
 
         // A dark green of the same family as the panel. It darkens the frame, more so at the edges.
         constexpr Color kShade = Color::FromHex(0x16201A);
@@ -34,6 +36,8 @@ namespace parallax::sa::pause_backdrop
         struct State
         {
             bool requested = false;
+            bool frozen = false;
+            bool retryReadback = false;
             std::unique_ptr<Image> soft;    // the frame as taken: small, so it is soft when stretched
             std::unique_ptr<Image> blurred;
         };
@@ -45,27 +49,12 @@ namespace parallax::sa::pause_backdrop
             return state;
         }
 
-        void TakeFrame()
+        void StoreFrame(State& state, render::Pixels frame, Clock::time_point started)
         {
-            State& state = Current();
-            if (!state.requested)
-            {
-                return;
-            }
-            state.requested = false;
-
-            const auto started = Clock::now();
-            std::optional<render::Pixels> frame = CaptureFrame(kFrameHeight);
-            if (!frame)
-            {
-                return;
-            }
             const auto captured = Clock::now();
-
-            render::Pixels blurred = *frame;
+            render::Pixels blurred = frame;
             render::Blur(blurred, kBlurSigma * static_cast<float>(blurred.height));
-            render::AddColorFringes(blurred, kColorFringes);
-            state.soft = Image::FromPixels("pause frame", std::move(*frame));
+            state.soft = Image::FromPixels("pause frame", std::move(frame));
             state.blurred = Image::FromPixels("blurred pause frame", std::move(blurred));
 
             const auto milliseconds = [](Clock::duration time)
@@ -74,32 +63,96 @@ namespace parallax::sa::pause_backdrop
                       milliseconds(Clock::now() - captured));
         }
 
+        bool ReadWorld(State& state)
+        {
+            const auto started = Clock::now();
+            auto frame = CaptureCachedWorldFrame();
+            if (!frame)
+                return false;
+            StoreFrame(state, std::move(*frame), started);
+            return true;
+        }
+
         void DrawShade(render::Painter& painter, float opacity)
         {
             const float width = painter.GetCanvas().Width();
             const float height = painter.GetCanvas().Height();
             const Color clear = kShade.WithAlpha(0);
-            painter.FillRect({0.0f, 0.0f, width, height}, kShade.WithAlpha(70).Faded(opacity));
-            painter.FillVerticalGradient({0.0f, 0.0f, width, height * 0.35f}, kShade.WithAlpha(90).Faded(opacity), clear);
+            painter.FillRect({0.0f, 0.0f, width, height}, kShade.WithAlpha(38).Faded(opacity));
+            painter.FillVerticalGradient({0.0f, 0.0f, width, height * 0.35f}, kShade.WithAlpha(35).Faded(opacity), clear);
             painter.FillVerticalGradient({0.0f, height * 0.55f, width, height}, clear,
-                                         kShade.WithAlpha(170).Faded(opacity));
-            painter.FillHorizontalGradient({width * 0.7f, 0.0f, width, height}, clear,
-                                           kShade.WithAlpha(110).Faded(opacity));
+                                         kShade.WithAlpha(90).Faded(opacity));
         }
     }
 
     void Install()
     {
-        // After the world and its post effects, before the HUD.
-        plugin::Events::renderEffectsEvent += [] { TakeFrame(); };
-        // The textures belong to RenderWare and must be freed before it shuts down.
-        plugin::Events::shutdownRwEvent += [] { Release(); };
+        // The finished-frame callback lives in Brightness::ShowFrame, before Present,
+        // after RwCameraEndUpdate (no D3D scene is open).
+        // Never keep a world frame over a restart. Release default-pool resources on device loss.
+        plugin::Events::reInitGameEvent.before += [] { Release(); ResetWorldFrameCache(); };
+        plugin::Events::d3dLostEvent += []
+        {
+            ResetWorldFrameCache();
+            State& state = Current();
+            if (state.soft)
+                state.soft->ReleaseTexture();
+            if (state.blurred)
+                state.blurred->ReleaseTexture();
+        };
+        plugin::Events::shutdownRwEvent += [] { Release(); ResetWorldFrameCache(); };
+    }
+
+    void OnFrameFinished()
+    {
+        State& state = Current();
+        // The map deliberately masks m_bMenuActive just while presenting to avoid
+        // other mods' 30 fps menu limiters. It is still a paused frame, not gameplay.
+        if (FrontEndMenuManager.m_bMenuActive || map_screen::IsOpen())
+        {
+            // If the native menu was opened by another hook, Draw requests the
+            // snapshot. Retry readback here, outside BeginScene, without copying
+            // the menu or letting the world advance.
+            if (state.retryReadback)
+            {
+                state.retryReadback = false;
+                if (!ReadWorld(state))
+                    log::Warning("Pause backdrop: no usable finished world frame");
+            }
+            return;
+        }
+        if (FrontEndMenuManager.m_bGameNotLoaded || panorama::HoldsGame())
+        {
+            InvalidateWorldFrameCache();
+            return;
+        }
+        if (state.frozen)
+            state = {};
+        // Cache exactly one completed game frame; no CPU readback in ordinary play.
+        CacheWorldFrame(kFrameHeight);
+        if (state.requested)
+        {
+            state.requested = false;
+            if (!ReadWorld(state))
+                log::Warning("Pause backdrop: requested world frame unavailable");
+        }
     }
 
     void Request()
     {
-        Release();
+        Current() = {};
         Current().requested = true;
+    }
+
+    void FreezeLatest()
+    {
+        State& state = Current();
+        state.requested = false;
+        if (state.frozen)
+            return;
+        state.frozen = true;
+        if (!state.blurred && !ReadWorld(state))
+            state.retryReadback = true; // driver may require the finished-frame stage
     }
 
     bool IsReady()
@@ -114,7 +167,13 @@ namespace parallax::sa::pause_backdrop
         // The game leaves the last picture on the screen while a menu is open, so the first layer covers it all.
         painter.FillRect(screen, kShade);
 
-        const State& state = Current();
+        State& state = Current();
+        if (!state.frozen && FrontEndMenuManager.m_bMenuActive && !FrontEndMenuManager.m_bGameNotLoaded)
+        {
+            state.frozen = true;
+            state.requested = false;
+            state.retryReadback = !state.blurred;
+        }
         if (!state.soft || !state.blurred)
         {
             return;
@@ -127,5 +186,6 @@ namespace parallax::sa::pause_backdrop
     void Release()
     {
         Current() = {};
+        InvalidateWorldFrameCache();
     }
 }

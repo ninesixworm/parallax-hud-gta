@@ -15,6 +15,8 @@
 #include <vector>
 
 #include "core/Input.h"
+#include "games/sa/Controller.h"
+#include "games/sa/ControllerLayout.h"
 #include "core/render/Canvas.h"
 #include "core/render/Color.h"
 #include "games/sa/Fonts.h"
@@ -126,6 +128,7 @@ namespace parallax::sa::controls_tab
         {
             Focus focus = Focus::List;
             int row = 0; // in the list: the options first, then the situations
+            int padRow = 0; // 0: scheme, 1: On Foot, 2: In Vehicle
             int situation = 0;
             int column = 0;
             int line = 0; // within the column
@@ -287,19 +290,19 @@ namespace parallax::sa::controls_tab
             const Inputs inputs = key_bindings::InputsOf(lines[state.line].line->action);
             state.slot = std::min(state.slot, SlotCount(inputs) - 1);
 
-            if (input::Pressed(VK_BACK) || input::Pressed(VK_ESCAPE))
+            if (controller::MenuPressed(VK_BACK) || controller::MenuPressed(VK_ESCAPE))
             {
                 state.focus = Focus::List;
                 state.note.clear();
                 return;
             }
-            if (input::PressedOrRepeated(VK_UP) || input::PressedOrRepeated(VK_DOWN))
+            if (controller::MenuRepeat(VK_UP) || controller::MenuRepeat(VK_DOWN))
             {
-                state.line = (state.line + (input::PressedOrRepeated(VK_DOWN) ? 1 : -1) + count) % count;
+                state.line = (state.line + (controller::MenuRepeat(VK_DOWN) ? 1 : -1) + count) % count;
                 state.slot = 0;
                 return;
             }
-            if (input::PressedOrRepeated(VK_RIGHT))
+            if (controller::MenuRepeat(VK_RIGHT))
             {
                 if (state.slot + 1 < SlotCount(inputs))
                 {
@@ -311,7 +314,7 @@ namespace parallax::sa::controls_tab
                 }
                 return;
             }
-            if (input::PressedOrRepeated(VK_LEFT))
+            if (controller::MenuRepeat(VK_LEFT))
             {
                 if (state.slot > 0)
                 {
@@ -324,7 +327,7 @@ namespace parallax::sa::controls_tab
                 }
                 return;
             }
-            if (input::Pressed(VK_DELETE) && state.slot < inputs.count)
+            if (controller::MenuPressed(VK_DELETE) && state.slot < inputs.count)
             {
                 key_bindings::Clear(lines[state.line].line->action, inputs.list[state.slot]);
                 game_settings::MarkChanged();
@@ -332,7 +335,7 @@ namespace parallax::sa::controls_tab
                 state.note.clear();
                 return;
             }
-            if (input::Pressed(VK_RETURN))
+            if (controller::MenuPressed(VK_RETURN))
             {
                 state.focus = Focus::Listening;
                 state.listeningSince = Clock::now();
@@ -346,7 +349,7 @@ namespace parallax::sa::controls_tab
             State& state = Current();
             const Line* line = SelectedLine();
             // Esc is also read directly, so it always works, even if the game believes some key is stuck.
-            if (!line || input::Pressed(VK_ESCAPE))
+            if (!line || controller::MenuPressed(VK_ESCAPE))
             {
                 Settle();
                 return;
@@ -392,8 +395,8 @@ namespace parallax::sa::controls_tab
         bool HandleList()
         {
             State& state = Current();
-            const bool up = input::PressedOrRepeated(VK_UP);
-            const bool down = input::PressedOrRepeated(VK_DOWN);
+            const bool up = controller::MenuRepeat(VK_UP);
+            const bool down = controller::MenuRepeat(VK_DOWN);
             if (up || down)
             {
                 state.row = (state.row + (down ? 1 : -1) + RowCount()) % RowCount();
@@ -404,9 +407,9 @@ namespace parallax::sa::controls_tab
                 }
                 return true;
             }
-            const bool enter = input::Pressed(VK_RETURN);
-            const bool right = input::PressedOrRepeated(VK_RIGHT);
-            const bool left = input::PressedOrRepeated(VK_LEFT);
+            const bool enter = controller::MenuPressed(VK_RETURN);
+            const bool right = controller::MenuRepeat(VK_RIGHT);
+            const bool left = controller::MenuRepeat(VK_LEFT);
             if (const Option* option = SelectedOption())
             {
                 if (enter || right || left)
@@ -415,7 +418,7 @@ namespace parallax::sa::controls_tab
                     return true;
                 }
             }
-            else if (enter || right)
+            else if ((enter || right) && !controller::UsingPad())
             {
                 EnterKeys();
                 return true;
@@ -717,6 +720,189 @@ namespace parallax::sa::controls_tab
                 DrawLine(painter, frame, line, line.line == selected, opacity);
             }
         }
+
+        // A separate, read-only gamepad view. The keyboard/mouse screen is unchanged.
+        // Use the same typography, rows, group colors, dots and highlight as that view.
+        Color PadCategoryColor(controller_layout::Category category)
+        {
+            using C = controller_layout::Category;
+            switch (category)
+            {
+            case C::Movement: return kGreen;
+            case C::Actions: return kGold;
+            case C::Combat: return kPink;
+            case C::Radio: return kBlue;
+            }
+            return kGold;
+        }
+
+        const char* PadFallback(controller::Button button)
+        {
+            using B = controller::Button;
+            switch (button)
+            {
+            case B::A: return "A";
+            case B::B: return "B";
+            case B::X: return "X";
+            case B::Y: return "Y";
+            case B::LT: return "LT";
+            case B::RT: return "RT";
+            case B::LB: return "LB";
+            case B::RB: return "RB";
+            case B::LS: return "LS";
+            case B::RS: return "RS";
+            case B::Back: return "VIEW";
+            case B::Start: return "MENU";
+            case B::LeftStick: return "L STICK";
+            case B::RightStickX: return "R STICK";
+            case B::Up: return "UP";
+            case B::Down: return "DOWN";
+            case B::Left: return "LEFT";
+            case B::Right: return "RIGHT";
+            default: return "";
+            }
+        }
+
+        void DrawPadSection(Painter& painter, const controller_layout::Section& section,
+                            float left, float width, float& y, float opacity)
+        {
+            using B = controller::Button;
+            if (!section.count) return;
+            const Color white = kWhite.Faded(opacity);
+            const Rect square = Rect::FromSize(left + 2.0f, y + 3.0f, 20.0f, 20.0f);
+            painter.FillRoundedRect(square.Inset(-2.5f), 6.5f, white);
+            painter.FillRoundedRect(square, 4.0f, PadCategoryColor(section.category).Faded(opacity));
+            painter.DrawString({left + 36.0f, y}, section.title,
+                               {fonts::Heading(), 28.0f, white, 0.04f});
+            y += 34.0f;
+
+            for (std::size_t i = 0; i < section.count; ++i)
+            {
+                const auto& binding = section.rows[i];
+                constexpr float kPitch = 41.0f;
+                const Rect row = Rect::FromSize(left, y, width, kPitch);
+                const float cy = y + kPitch * 0.5f;
+                float right = row.right - 4.0f;
+                if (binding.second != B::None)
+                {
+                    right -= widgets::DrawKey(painter, right, cy, PadFallback(binding.second), opacity, binding.second) + 5.0f;
+                    const render::TextStyle plus{fonts::TextMedium(), 23.0f, white, 0.0f};
+                    const float plusWidth = painter.MeasureString("+", plus) + 4.0f;
+                    painter.DrawStringInRect({right - plusWidth, y, right, row.bottom}, "+", plus, TextAlign::Center);
+                    right -= plusWidth + 5.0f;
+                }
+                right -= widgets::DrawKey(painter, right, cy, PadFallback(binding.first), opacity, binding.first) + 12.0f;
+                render::TextStyle style{fonts::Text(), 24.0f, white, 0.0f};
+                const float labelLeft = left + 10.0f;
+                const float room = std::max(1.0f, right - labelLeft);
+                const float needed = painter.MeasureString(binding.label, style);
+                if (needed > room) style.size *= room / needed;
+                painter.DrawStringInRect({labelLeft, y, right, row.bottom}, binding.label, style, TextAlign::Left);
+                widgets::DrawLine(painter, row.left, row.right, row.bottom, opacity * 0.7f);
+                y += kPitch;
+            }
+            y += 14.0f;
+        }
+
+        void DrawPadControls(Painter& painter, float opacity)
+        {
+            const bool vehicle = Current().situation == 3;
+            const int scheme = controller::Scheme();
+            const bool supported = scheme == 1 || scheme == 2;
+            const bool iv = scheme == 2;
+            // Center the same 1920-unit design on ultrawide screens. Canvas always fits
+            // at least this reference area, including 720p and 4:3 displays.
+            const float offset = (painter.GetCanvas().Width() - 1920.0f) * 0.5f;
+            const float left = offset + kMargin;
+            constexpr float leftWidth = 560.0f;
+            const float bodyLeft = offset + 728.0f;
+            constexpr float gap = 34.0f;
+            constexpr float columnWidth = (1920.0f - 728.0f - kMargin - gap) * 0.5f;
+            const Color white = kWhite.Faded(opacity);
+
+            const auto title = [&](float y, const char* label) {
+                painter.DrawString({left, y}, label, {fonts::Heading(), 36.0f, white, 0.03f});
+            };
+            title(kListTop, "CONTROL SCHEME");
+            const Rect schemeRow = Rect::FromSize(left, kListTop + kSectionHeight, leftWidth, kRowHeight);
+            const bool schemeFocused = Current().padRow == 0;
+            if (schemeFocused)
+                widgets::DrawHighlight(painter, schemeRow, 0.55f, opacity);
+            else
+                widgets::DrawLine(painter, schemeRow.left, schemeRow.right, schemeRow.bottom + 1.0f, opacity);
+            const Color schemeInk = (schemeFocused ? kInk : kWhite).Faded(opacity);
+            painter.DrawStringInRect({schemeRow.left + kRowPadding, schemeRow.top, schemeRow.right, schemeRow.bottom},
+                                     scheme == 1 ? "Classic" : iv ? "Modern" : "Unavailable",
+                                     {fonts::TextMedium(), 26.0f, schemeInk, 0.0f}, TextAlign::Left);
+            if (supported)
+                painter.DrawStringInRect({schemeRow.left, schemeRow.top, schemeRow.right - kRowPadding, schemeRow.bottom},
+                                         "<   >", {fonts::TextMedium(), 25.0f, schemeInk, 0.0f}, TextAlign::Right);
+
+            title(390.0f, "CONTROLS");
+            for (int i = 0; i < 2; ++i)
+            {
+                const bool selected = vehicle == (i == 1);
+                const Rect row = Rect::FromSize(left, 436.0f + i * kRowPitch, leftWidth, kRowHeight);
+                const bool focused = Current().padRow == i + 1;
+                if (focused)
+                    widgets::DrawHighlight(painter, row, 0.55f, opacity);
+                else
+                    widgets::DrawLine(painter, row.left, row.right, row.bottom + 1.0f, opacity);
+                const Color color = focused ? kInk : kWhite;
+                painter.DrawStringInRect({row.left + kRowPadding, row.top, row.right, row.bottom},
+                                         i == 0 ? "On Foot" : "In Vehicle",
+                                         {fonts::TextMedium(), 26.0f, color.Faded(opacity), 0.0f}, TextAlign::Left);
+                DrawDot(painter, row.right - kRowPadding - 11.0f, (row.top + row.bottom) * 0.5f,
+                        selected, color, opacity);
+            }
+
+            // One continuous transparent illustration; no more improvised rounded
+            // rectangles or overlapping floating buttons. Asset proportions are preserved.
+            const Rect art = Rect::FromSize(left, 553.0f, leftWidth, 360.0f);
+            if (!widgets::DrawControllerPicture(painter, art, opacity))
+                painter.DrawStringInRect(art, "Controller Image Unavailable",
+                                         {fonts::Text(), 24.0f, white, 0.0f}, TextAlign::Center);
+
+            // The layout above always describes the *confirmed live* scheme. A saved
+            // change is shown separately until GInput confirms the reload.
+            const auto change = controller::SchemeStatus();
+            const char* status = nullptr;
+            switch (change)
+            {
+            case controller::SchemeChange::Applying:
+                status = controller::RequestedScheme() == 2 ? "Applying Modern..." : "Applying Classic...";
+                break;
+            case controller::SchemeChange::NeedsFocus:
+                status = controller::RequestedScheme() == 2 ? "Modern saved. Alt+Tab to apply." : "Classic saved. Alt+Tab to apply.";
+                break;
+            case controller::SchemeChange::Failed:
+                status = "Could not change GInput settings.";
+                break;
+            case controller::SchemeChange::Idle:
+                break;
+            }
+            if (status)
+                painter.DrawStringInRect(Rect::FromSize(left, 919.0f, leftWidth, 32.0f), status,
+                                         {fonts::Text(), 23.0f, kGold.Faded(opacity), 0.0f}, TextAlign::Center);
+
+            const float center = bodyLeft + columnWidth + gap * 0.5f;
+            painter.DrawString({center, kTitleTop}, vehicle ? "IN VEHICLE" : "ON FOOT",
+                               {fonts::Heading(), 38.0f, white, 0.03f}, TextAlign::Center);
+            if (!supported)
+            {
+                painter.DrawString({center, 318.0f}, "Controller Layout Unavailable",
+                                   {fonts::Text(), 26.0f, white, 0.0f}, TextAlign::Center);
+                return;
+            }
+
+            const auto layout = controller_layout::Make(vehicle, iv, controller::Southpaw(), controller::SwapAim());
+            float ly = 306.0f;
+            float ry = ly;
+            for (const auto& section : layout.left)
+                DrawPadSection(painter, section, bodyLeft, columnWidth, ly, opacity);
+            for (const auto& section : layout.right)
+                DrawPadSection(painter, section, bodyLeft + columnWidth + gap, columnWidth, ry, opacity);
+        }
     }
 
     void Reset()
@@ -727,6 +913,44 @@ namespace parallax::sa::controls_tab
     bool HandleInput()
     {
         State& state = Current();
+        if (controller::UsingPad())
+        {
+            state.focus = Focus::List;
+            const bool up = controller::MenuPressed(VK_UP);
+            const bool down = controller::MenuPressed(VK_DOWN);
+            if (up || down)
+            {
+                state.padRow = (state.padRow + (down ? 1 : 2)) % 3;
+                if (state.padRow > 0)
+                    state.situation = state.padRow == 2 ? 3 : 0;
+                return true;
+            }
+            const bool left = controller::MenuPressed(VK_LEFT);
+            const bool right = controller::MenuPressed(VK_RIGHT);
+            const bool choose = controller::MenuPressed(VK_RETURN);
+            if (left || right || choose)
+            {
+                if (state.padRow == 0)
+                {
+                    const int live = controller::Scheme();
+                    const int selected = controller::RequestedScheme() ? controller::RequestedScheme() : live;
+                    if (live == 1 || live == 2)
+                    {
+                        // Either horizontal direction or A cycles the two schemes.
+                        // A single press writes one change; no held-button repeat.
+                        controller::SetScheme(selected == 1 ? 2 : 1);
+                    }
+                }
+                else
+                {
+                    if (left || right)
+                        state.padRow = state.padRow == 1 ? 2 : 1;
+                    state.situation = state.padRow == 2 ? 3 : 0;
+                }
+                return true;
+            }
+            return false;
+        }
         switch (state.focus)
         {
         case Focus::List:
@@ -738,7 +962,7 @@ namespace parallax::sa::controls_tab
             Listen();
             return true;
         case Focus::Settling:
-            if ((!key_bindings::AnythingDown() && !input::IsDown(VK_ESCAPE)) ||
+            if ((!key_bindings::AnythingDown() && !input::IsDown(VK_ESCAPE) && !controller::Down(controller::Button::A) && !controller::Down(controller::Button::B) && !controller::Down(controller::Button::X)) ||
                 Clock::now() - state.settlingSince > kSettleTime)
             {
                 state.focus = Focus::Keys;
@@ -750,8 +974,12 @@ namespace parallax::sa::controls_tab
 
     void Draw(Painter& painter, float opacity)
     {
+        if (controller::UsingPad())
+        {
+            DrawPadControls(painter, opacity);
+            return;
+        }
         DrawList(painter, opacity);
-
         const Frame frame = FrameFor(painter.GetCanvas());
         const Placement placement = Place(CurrentSituation());
         DrawPicture(painter, frame, placement, opacity);
@@ -811,6 +1039,16 @@ namespace parallax::sa::controls_tab
             {kCancel, "ESC"},
         }};
 
+        if (controller::UsingPad())
+        {
+            static constexpr Text kNavigate{"NAVIGATE", "NAVIGUER", "NAVIGIEREN", "NAVIGA", "NAVEGAR", "НАВІГАЦІЯ", "НАВИГАЦИЯ"};
+            static constexpr std::array<Prompt, 3> padPrompts{{
+                {kNavigate, nullptr, controller::Button::NavDown},
+                {kChange, nullptr, controller::Button::A},
+                {kBack, "BACKSPACE"}
+            }};
+            return padPrompts;
+        }
         const State& state = Current();
         if (state.focus == Focus::Listening)
         {
