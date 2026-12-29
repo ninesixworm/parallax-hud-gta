@@ -72,7 +72,7 @@ namespace parallax::sa
         {
             IDirect3DDevice9* device = nullptr; // identity only; the game owns the device
             D3DSURFACE_DESC source{};
-            ComPtr<IDirect3DSurface9> small;
+            ComPtr<IDirect3DSurface9> downsampledSurface;
             ComPtr<IDirect3DSurface9> resolved; // MSAA resolve, or full-size fallback if filtered copy fails
             int width = 0;
             int height = 0;
@@ -105,7 +105,7 @@ namespace parallax::sa
                 return true;
             cache.valid = false;
             cache.disabled = true;
-            cache.small.Reset();
+            cache.downsampledSurface.Reset();
             cache.resolved.Reset();
             return false;
         }
@@ -225,7 +225,7 @@ namespace parallax::sa
                 return;
             }
             if (!CacheSucceeded(cache, device->CreateRenderTarget(targetWidth, targetHeight, screen.Format,
-                D3DMULTISAMPLE_NONE, 0, FALSE, &cache.small, nullptr), "creating the pause cache"))
+                D3DMULTISAMPLE_NONE, 0, FALSE, &cache.downsampledSurface, nullptr), "creating the pause cache"))
                 return;
             if (screen.MultiSampleType != D3DMULTISAMPLE_NONE &&
                 !CacheSucceeded(cache, device->CreateRenderTarget(screen.Width, screen.Height, screen.Format,
@@ -233,7 +233,7 @@ namespace parallax::sa
                 return;
             log::Info("Pause frame cache: {}x{} finished-backbuffer GPU surface", targetWidth, targetHeight);
         }
-        if (cache.disabled || !cache.small)
+        if (cache.disabled || !cache.downsampledSurface)
             return;
 
         IDirect3DSurface9* source = current.Get();
@@ -249,9 +249,9 @@ namespace parallax::sa
         {
             // Prefer bilinear downsampling; if unavailable, point filtering still
             // produces a usable blurred image.
-            HRESULT copied = device->StretchRect(source, nullptr, cache.small.Get(), nullptr, D3DTEXF_LINEAR);
+            HRESULT copied = device->StretchRect(source, nullptr, cache.downsampledSurface.Get(), nullptr, D3DTEXF_LINEAR);
             if (FAILED(copied))
-                copied = device->StretchRect(source, nullptr, cache.small.Get(), nullptr, D3DTEXF_POINT);
+                copied = device->StretchRect(source, nullptr, cache.downsampledSurface.Get(), nullptr, D3DTEXF_POINT);
             if (FAILED(copied))
             {
                 // Some D3D9 drivers only support an unscaled GPU copy. Retain an
@@ -277,7 +277,7 @@ namespace parallax::sa
     {
         CachedFrame& cache = Cache();
         auto* device = static_cast<IDirect3DDevice9*>(RwD3D9GetCurrentD3DDevice());
-        if (!device || cache.device != device || !cache.valid || !cache.small)
+        if (!device || cache.device != device || !cache.valid || !cache.downsampledSurface)
             return std::nullopt;
         if (cache.fullSizeFallback && cache.resolved)
         {
@@ -292,7 +292,7 @@ namespace parallax::sa
             render::CopyScaled(*full, {0, 0, full->width, full->height}, scaled, {0, 0, scaled.width, scaled.height});
             return scaled;
         }
-        return ReadSurface(device, cache.small.Get(), cache.width, cache.height, cache.source.Format);
+        return ReadSurface(device, cache.downsampledSurface.Get(), cache.width, cache.height, cache.source.Format);
     }
 
     void InvalidateWorldFrameCache()

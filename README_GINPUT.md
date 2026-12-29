@@ -1,3 +1,37 @@
+# Fork build — Beta 4.3.1
+
+Development now targets `ninesixworm/parallax-hud-gta`, the fork of
+`anc1eeent/parallax-hud-gta`. The private prototype repository is not pushed to.
+
+- From the extracted update folder: `bash build-on-github.sh` applies this
+  source update to the existing fork clone at `~/Downloads/parallax-hud-gta`
+  (optional first argument: alternate clone path; second: `main` or `ginput-salf`).
+  It locates a verified previous custom snapshot in the fork's own ancestry,
+  creates an update commit from that snapshot, and merges it into the fork.
+  It then merges upstream's current default branch. Conflicts stop before push;
+  resolve them before invoking the fork's build runner.
+- No new repository, history rewrite, force push or wholesale overwrite of
+  upstream changes. Only known modification files are imported, as a Git merge.
+- Enable Actions on the public fork if GitHub asks. The build workflow runs on
+  pushes to `ginput-salf` and `main`. The script downloads the artifact for the
+  exact pushed commit.
+- For future builds in the fork clone itself use `bash build-on-github.sh`.
+  If Actions was just enabled, use `bash build-on-github.sh --rebuild`.
+- Keep the original upstream license and credits. Source and generated art
+  only; no savegames, game files, personal settings or private repository history.
+- Game behavior is the same as the Beta 4.3.1 hotfix. Retest the actual
+  merged result because the creator's current changes may affect compatibility.
+
+---
+
+# Beta 4.3.1 — Windows compiler hotfix
+
+- Renames the cached Direct3D surface member to avoid the Windows RPC `small` macro.
+- No changes to pause rendering, gameplay, GInput switching, map quality or cache behavior.
+- Run `bash build-on-github.sh` from this extracted folder to migrate Beta 4 through 4.3.1 into the merged fork.
+
+---
+
 # Beta 4.3 — Finished-frame pause backdrop and switchable schemes
 
 - Pause captures the actual finished gameplay backbuffer outside the Direct3D scene,
@@ -52,7 +86,7 @@
 - No changes to gameplay input, native pause, map caching, map resolution or performance code.
 - Run `bash build-on-github.sh` from this extracted source folder. The script verifies
   the existing Beta 4 clone (default ~/Downloads/ParallaxHUD_Build), updates only these
-  UI/build files, pushes to the same private repo and downloads the matching build.
+  UI/build files, pushes to the same development repository and downloads the matching build.
   To use a different clone path, pass it as the first argument.
 - Close GTA and extract the compiled ZIP over the existing mod files. Do not delete
   your existing map-scene.bin, settings.json, GInput configuration or other mods.
@@ -83,7 +117,7 @@ Requires a GitHub account, Git and GitHub CLI. From the extracted source directo
     sudo apt install git gh
     bash build-on-github.sh
 
-The update script uses the existing **private repository in your GitHub account**,
+The update script uses the existing **GitHub fork**,
 then waits for the Windows build and downloads the generated installation ZIP
 into build-output/. It does not create a new repository. No game files or user
 settings are included. GitHub authentication is handled by GitHub CLI. A GitHub Actions
@@ -101,7 +135,7 @@ The script obtains plugin-sdk at upstream's exact pinned revision
 ## Installation (only AFTER a successful build)
 
 1. Close GTA. Back up the existing modloader/ParallaxHUD/ParallaxHUD.SA.asi.
-2. Extract the generated ParallaxHUD_GInput_Performance_v0.2.0-beta4.3.zip into your
+2. Extract the generated ParallaxHUD_GInput_Performance_v0.2.0-beta4.3.1.zip into your
    game's root folder, allowing its modloader/ParallaxHUD files to replace the old ones.
    If using an ASI loader without Mod Loader, put the ASI and its sibling ParallaxHUD folder
    in the existing scripts location instead.

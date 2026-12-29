@@ -1,42 +1,48 @@
 #!/usr/bin/env bash
-# Run on Linux. By running this script you choose to upload THIS open-source mod source
-# to a new private GitHub repository in your own account and trigger the Win32 build.
+# Run in the fork clone after merging and committing changes.
 set -euo pipefail
+repo='ninesixworm/parallax-hud-gta'
+die() { printf '\nERROR: %s\n' "$*" >&2; exit 1; }
 cd "$(dirname "$0")"
-command -v gh >/dev/null || { echo 'Install GitHub CLI first: sudo apt install gh'; exit 1; }
-command -v git >/dev/null || { echo 'Install git first: sudo apt install git'; exit 1; }
-gh auth status >/dev/null 2>&1 || gh auth login --hostname github.com --git-protocol https --web --scopes workflow
-if [[ -d .git ]]; then
-  echo 'This script intentionally requires a freshly extracted source archive, with no .git directory.'
-  exit 1
+[[ "$(git rev-parse --show-toplevel 2>/dev/null)" == "$(pwd -P)" ]] || die 'Expected fork repository root.'
+origin="$(git config --get remote.origin.url)"
+case "$origin" in
+  https://github.com/"$repo"|https://github.com/"$repo".git|git@github.com:"$repo"|git@github.com:"$repo".git|ssh://git@github.com/"$repo"|ssh://git@github.com/"$repo".git) ;;
+  *) die "Refusing to push to non-fork origin: $origin";;
+esac
+# Verify pushurl too, since git allows a different push destination.
+pushurl="$(git config --get remote.origin.pushurl || true)"
+[[ -z "$pushurl" || "$pushurl" == "$origin" ]] || die 'Origin push URL differs from its checked fetch URL.'
+branch="$(git branch --show-current)"
+case "$branch" in main|ginput-salf) ;; *) die "Use main or ginput-salf, not $branch";; esac
+[[ -z "$(git status --porcelain --untracked-files=no)" ]] || die 'Commit or resolve tracked changes before building.'
+[[ ! -e "$(git rev-parse --git-path MERGE_HEAD)" ]] || die 'A merge is still in progress.'
+gh auth status --hostname github.com >/dev/null 2>&1 || die 'Sign into GitHub CLI first.'
+if [[ "${1:-}" == --rebuild ]]; then
+    git commit --allow-empty -m 'Trigger Windows build on fork'
+elif [[ $# -ne 0 ]]; then
+    die 'Usage: bash build-on-github.sh [--rebuild]'
 fi
-printf 'Create a new PRIVATE GitHub repo for this source and run the Windows build? [y/N] '
-read -r answer
-[[ "$answer" =~ ^[Yy]$ ]] || exit 0
-repo="parallax-hud-ginput-$(date +%Y%m%d-%H%M%S)"
-# Existing OAuth tokens may need the workflow scope to push the included workflow.
-if ! gh auth status --hostname github.com 2>&1 | grep -q "'workflow'"; then
-  gh auth refresh --hostname github.com --scopes workflow
-fi
-gh auth setup-git
-git init -b main
-git add .
-git -c user.name='ParallaxHUD Build' -c user.email='build@localhost' commit -m 'Build controller and map performance beta'
-gh repo create "$repo" --private --source=. --remote=origin --push
-remote="$(gh repo view --json nameWithOwner --jq .nameWithOwner)"
-echo "Build repository: https://github.com/$remote/actions"
+git push --set-upstream origin "$branch"
 head="$(git rev-parse HEAD)"
+printf 'Looking for fork build of %s (%s)\n' "$head" "$branch"
+run=''
 for i in {1..60}; do
-  run="$(gh run list --repo "$remote" --workflow ginput-build.yml --commit "$head" --json databaseId --jq '.[0].databaseId // empty' 2>/dev/null || true)"
-  if [[ -n "$run" ]]; then break; fi
-  sleep 5
+    run="$(gh run list --repo "$repo" --branch "$branch" --commit "$head" --json databaseId,workflowName --jq '[.[] | select(.workflowName == "GInput Performance Build")][0].databaseId // empty' 2>/dev/null || true)"
+    [[ -n "$run" ]] && break
+    sleep 5
 done
-if [[ -z "${run:-}" ]]; then
-  echo 'Build not discovered yet; open the Actions link above and run GInput Performance Build manually.'
-  exit 1
+[[ -n "$run" ]] || die "No build found. Enable Actions at https://github.com/$repo/actions and run bash build-on-github.sh --rebuild."
+gh run watch "$run" --repo "$repo" --exit-status || die "Build failed: https://github.com/$repo/actions/runs/$run"
+out="build-output/$branch-$run"
+mkdir -p "$out"
+shopt -s nullglob
+zips=("$out"/ParallaxHUD_GInput_Performance_v*.zip)
+if [[ ${#zips[@]} -eq 0 ]]; then
+    gh run download "$run" --repo "$repo" --name ParallaxHUD-GInput-Performance --dir "$out"
+    zips=("$out"/ParallaxHUD_GInput_Performance_v*.zip)
 fi
-gh run watch "$run" --repo "$remote" --exit-status
-mkdir -p build-output
-gh run download "$run" --repo "$remote" --name ParallaxHUD-GInput-Performance --dir build-output
-echo 'Installable archive:'
-ls -lh build-output/*.zip
+[[ ${#zips[@]} -eq 1 && -s "${zips[0]}" ]] || die "Expected one nonempty installation ZIP in $out"
+if command -v unzip >/dev/null; then unzip -tq "${zips[0]}"; fi
+printf '\nReady to install: %s/%s\n' "$PWD" "${zips[0]}"
+printf 'Close GTA, back up the ASI and extract the ZIP over the old mod. Preserve map-scene.bin and settings.json.\n'

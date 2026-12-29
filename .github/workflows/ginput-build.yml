@@ -1,7 +1,7 @@
 name: GInput Performance Build
 on:
   push:
-    branches: [main]
+    branches: [main, ginput-salf]
   workflow_dispatch:
 permissions:
   contents: read
@@ -17,5 +17,5 @@ jobs:
       - uses: actions/upload-artifact@v7
         with:
           name: ParallaxHUD-GInput-Performance
-          path: dist/ParallaxHUD_GInput_Performance_v0.2.0-beta4.3.zip
+          path: dist/ParallaxHUD_GInput_Performance_v0.2.0-beta4.3.1.zip
           if-no-files-found: error
