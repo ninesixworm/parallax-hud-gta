@@ -2,6 +2,7 @@
 
 #include <CPad.h>
 #include <CMenuManager.h>
+#include <CTimer.h>
 #include <windows.h>
 #include <algorithm>
 #include <cmath>
@@ -10,6 +11,9 @@
 
 #include "core/Input.h"
 #include "core/Log.h"
+#include "games/sa/Panorama.h"
+#include "games/sa/SettingsScreen.h"
+#include "games/sa/map/MapScreen.h"
 
 namespace parallax::sa::controller
 {
@@ -86,6 +90,7 @@ struct PadSettings
         {
             Snapshot buttons;
             SchemeSwitchGate schemeGate;
+            DeferredScheme deferredScheme;
             IGInputPad* api = nullptr;
             HMODULE module = nullptr;
             Clock::time_point nextProbe{}, nextSettings{};
@@ -186,6 +191,19 @@ struct PadSettings
         }
     }
 
+    // This is deliberately checked from the gameplay update, never from a menu
+    // callback. The custom map can mask m_bMenuActive during presentation.
+    static bool GameplayReady()
+    {
+        return !FrontEndMenuManager.m_bMenuActive && !FrontEndMenuManager.m_bGameNotLoaded &&
+               !FrontEndMenuManager.m_bSaveMenuActive && !FrontEndMenuManager.m_bStartUpFrontEndRequested &&
+               !FrontEndMenuManager.m_bShutDownFrontEndRequested &&
+               !CTimer::m_UserPause && !CTimer::m_CodePause &&
+               !panorama::HoldsGame() && !settings_screen::IsOpen() && !map_screen::IsOpen();
+    }
+
+    static bool ApplyScheme(int scheme);
+
     void Update()
     {
         auto& s = All();
@@ -276,6 +294,18 @@ struct PadSettings
         s.connected = connected;
         if (!focused || !physical || !s.pad)
             s.lx = s.ly = s.rx = s.ry = 0;
+
+        // Wait until native pause has actually ended, no other menu overlays are
+        // active, and the resume/selection buttons are quiet. This also covers
+        // choices made in startup settings (apply only in the real game).
+        const bool resumeHeld = input::IsDown(VK_ESCAPE) || input::IsDown(VK_BACK) ||
+                                (pad && (pad->NewState.Start || pad->OldState.Start ||
+                                         pad->NewState.ButtonCircle || pad->OldState.ButtonCircle));
+        const int apply = s.deferredScheme.TakeWhenReady(s.scheme,
+            focused && s.api && s.module && !s.requestedScheme &&
+            !resumeHeld && !schemeHeld && GameplayReady(), time);
+        if (apply)
+            ApplyScheme(apply);
     }
 
     void Consume() { All().buttons.Consume(); }
@@ -290,18 +320,43 @@ struct PadSettings
     float RightY() { return All().ry; }
 
     int Scheme() { return All().scheme; }
+    int SelectedScheme()
+    {
+        const auto& s = All();
+        return s.deferredScheme.Selected(s.requestedScheme ? s.requestedScheme : s.scheme);
+    }
     int RequestedScheme() { return All().requestedScheme; }
-    SchemeChange SchemeStatus() { return All().schemeStatus; }
+    SchemeChange SchemeStatus()
+    {
+        const auto& s = All();
+        return s.deferredScheme.Pending() ? SchemeChange::Queued : s.schemeStatus;
+    }
 
-    bool SetScheme(int scheme)
+    bool QueueScheme(int scheme)
     {
         auto& s = All();
-        if ((scheme != 1 && scheme != 2) || !s.api || !s.module || !s.scheme)
+        if (!s.api || !s.module || !s.scheme ||
+            !s.schemeGate.TryBegin(SelectedScheme(), scheme, s.requestedScheme != 0))
             return false;
-        // Do not rewrite the active scheme, replace an in-flight request, or
-        // accept a new write until the previous reload and stable release.
-        if (!s.schemeGate.TryBegin(s.scheme, scheme, s.requestedScheme != 0))
+        // Only change the preview. No disk writes, window messages or reloads.
+        // Cycling back to the original live scheme removes the pending selection.
+        s.deferredScheme.Select(s.scheme, scheme);
+        s.schemeStatus = SchemeChange::Idle;
+        return true;
+    }
+
+    static bool ApplyScheme(int scheme)
+    {
+        auto& s = All();
+        if (!s.api || !s.module || !s.scheme || scheme == s.scheme || s.requestedScheme)
             return false;
+        // Recheck the actual menu/timer state before any INI write. If a
+        // transition began, keep the latest selection for the next safe frame.
+        if (!GameplayReady() || !input::WindowFocused())
+        {
+            s.deferredScheme.Select(s.scheme, scheme);
+            return false;
+        }
 
         // The public GInput interface has no write event. Set only the Pad1 INI key,
         // then use its documented WM_SETFOCUS reload path. Never patch GInput's
@@ -342,16 +397,31 @@ struct PadSettings
         s.schemeDeadline = Clock::now() + std::chrono::seconds(2);
         s.schemeUiUntil = s.schemeDeadline;
         s.nextSettings = {};
-        // Post to the game's own focused window, not the desktop or arbitrary apps.
-        // Posting avoids recursively entering the game's window procedure from a menu callback.
-        // GInput's 1.11 WM_SETFOCUS handler rereads the INI and reapplies settings.
+        log::Info("GInput: saved ControlsSet={} to {} after resume; awaiting live confirmation", scheme, log::ToUtf8(path));
+        // This is called only from the game update, not a menu callback. On SA,
+        // WM_SETFOCUS also requests a native pause when the game is unpaused.
+        // Deliver ONLY on the game window thread so we can distinguish and
+        // remove that synthetic request before the next menu-processing tick.
         HWND window = GetForegroundWindow();
         DWORD pid = 0;
-        if (window)
-            GetWindowThreadProcessId(window, &pid);
-        if (!window || pid != GetCurrentProcessId() || !PostMessageW(window, WM_SETFOCUS, 0, 0))
+        const DWORD thread = window ? GetWindowThreadProcessId(window, &pid) : 0;
+        if (!window || pid != GetCurrentProcessId() || thread != GetCurrentThreadId() ||
+            !GameplayReady())
+        {
             s.schemeStatus = SchemeChange::NeedsFocus;
-        log::Info("GInput: saved ControlsSet={} to {}; waiting for live confirmation", scheme, log::ToUtf8(path));
+        }
+        else
+        {
+            const bool before = FrontEndMenuManager.m_bStartUpFrontEndRequested;
+            SendMessageW(window, WM_SETFOCUS, 0, 0);
+            // Do not clear an existing request or suppress a genuine focus loss.
+            // The window procedure ran synchronously on this thread.
+            if (!before && GetForegroundWindow() == window &&
+                !FrontEndMenuManager.m_bMenuActive &&
+                FrontEndMenuManager.m_bStartUpFrontEndRequested)
+                FrontEndMenuManager.m_bStartUpFrontEndRequested = false;
+            FetchPadSettings(s); // confirms the live scheme if GInput reloaded immediately
+        }
         return true;
     }
     bool Southpaw() { return All().southpaw; }

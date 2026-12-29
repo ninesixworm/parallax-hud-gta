@@ -807,7 +807,7 @@ namespace parallax::sa::controls_tab
         void DrawPadControls(Painter& painter, float opacity)
         {
             const bool vehicle = Current().situation == 3;
-            const int scheme = controller::Scheme();
+            const int scheme = controller::SelectedScheme();
             const bool supported = scheme == 1 || scheme == 2;
             const bool iv = scheme == 2;
             // Center the same 1920-unit design on ultrawide screens. Canvas always fits
@@ -863,12 +863,15 @@ namespace parallax::sa::controls_tab
                 painter.DrawStringInRect(art, "Controller Image Unavailable",
                                          {fonts::Text(), 24.0f, white, 0.0f}, TextAlign::Center);
 
-            // The layout above always describes the *confirmed live* scheme. A saved
-            // change is shown separately until GInput confirms the reload.
+            // The diagram previews the selected scheme; the actual game controls
+            // are unchanged while the player browses this menu.
             const auto change = controller::SchemeStatus();
             const char* status = nullptr;
             switch (change)
             {
+            case controller::SchemeChange::Queued:
+                status = "Applies when you resume.";
+                break;
             case controller::SchemeChange::Applying:
                 status = controller::RequestedScheme() == 2 ? "Applying Modern..." : "Applying Classic...";
                 break;
@@ -932,11 +935,11 @@ namespace parallax::sa::controls_tab
             {
                 if (state.padRow == 0)
                 {
-                    // Either direction or A cycles once. SetScheme guards
-                    // duplicate edges and false releases during the GInput reload.
-                    const int target = controller::SchemeTarget(controller::Scheme(), left, right, choose);
+                    // Cycle the local preview, never the live GInput settings.
+                    // A single final choice is applied only after gameplay resumes.
+                    const int target = controller::SchemeTarget(controller::SelectedScheme(), left, right, choose);
                     if (target != 0)
-                        controller::SetScheme(target);
+                        controller::QueueScheme(target);
                 }
                 else
                 {

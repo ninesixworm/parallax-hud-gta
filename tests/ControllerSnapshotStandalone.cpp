@@ -86,12 +86,12 @@ int main()
     }
     // Losing focus or ownership resets the whole neutral timer.
     observe(1, true, false, false);
-    observe(249, true, false, false);
+    observe(89, true, false, false);
     assert(!gate.TryBegin(2, 1, false));
     observe(1, false, false, false);
     observe(500, false, false, false);
     observe(1, true, false, false);
-    observe(249, true, false, false);
+    observe(89, true, false, false);
     assert(!gate.TryBegin(2, 1, false));
     observe(1, true, false, false);
     assert(!gate.TryBegin(2, 2, false)); // active scheme is never rewritten
@@ -100,7 +100,67 @@ int main()
     observe(1, true, true, false);
     assert(!gate.TryBegin(2, 1, false));
     observe(1, true, false, false);
-    observe(250, true, false, false);
+    observe(90, true, false, false);
     assert(gate.TryBegin(2, 1, false));
     std::cout << "PASS: scheme cycling in both directions, pending reload, false release, held input, focus loss, stable release and retry\n";
+
+    DeferredScheme deferred;
+    auto t2 = Clock::time_point{} + 1s;
+    int live = 1;
+    int reloads = 0;
+    // Exercise dozens of cycles while paused. No side effect is ever emitted
+    // and twice-cycling removes the pending choice rather than stacking jobs.
+    for (int i = 0; i < 100; ++i)
+    {
+        deferred.Select(live, SchemeTarget(deferred.Selected(live), i % 2 == 0,
+                                           i % 2 != 0, false));
+        t2 += 1s;
+        assert(deferred.Selected(live) == (i % 2 == 0 ? 2 : 1));
+        assert(deferred.TakeWhenReady(live, false, t2) == 0);
+    }
+    assert(deferred.Pending() == 0);
+    // Resume after cancelling the selection: zero writes or reloads.
+    for (int i = 0; i < 10; ++i)
+    {
+        t2 += 1s;
+        assert(deferred.TakeWhenReady(live, true, t2) == 0);
+    }
+
+    // Last selection wins. Fifty-one edits still produce only one request.
+    for (int i = 0; i < 51; ++i)
+    {
+        deferred.Select(live, SchemeTarget(deferred.Selected(live), false, true, false));
+        t2 += 100ms;
+        assert(deferred.TakeWhenReady(live, false, t2) == 0);
+    }
+    assert(deferred.Selected(live) == 2 && deferred.Pending() == 2);
+    // Native menu exit, then reopened before gameplay settles: reset the timer.
+    assert(!deferred.TakeWhenReady(live, true, t2));
+    t2 += 249ms;
+    assert(!deferred.TakeWhenReady(live, true, t2));
+    t2 += 1ms;
+    assert(!deferred.TakeWhenReady(live, false, t2));
+    t2 += 10s; // map/menu/focus interruption cannot count as gameplay
+    assert(!deferred.TakeWhenReady(live, false, t2));
+    assert(!deferred.TakeWhenReady(live, true, t2));
+    t2 += 249ms;
+    assert(!deferred.TakeWhenReady(live, true, t2));
+    t2 += 1ms;
+    if (const int target = deferred.TakeWhenReady(live, true, t2))
+    {
+        assert(target == 2);
+        ++reloads;
+        live = target;
+    }
+    assert(deferred.Pending() == 0 && reloads == 1 && live == 2);
+    for (int i = 0; i < 100; ++i)
+    {
+        t2 += 1s;
+        assert(deferred.TakeWhenReady(live, true, t2) == 0);
+    }
+    // An external change to the selected scheme cancels the deferred write.
+    deferred.Select(live, 1);
+    assert(deferred.TakeWhenReady(1, false, t2) == 0);
+    assert(deferred.Pending() == 0);
+    std::cout << "PASS: single final selection, 100 cancelled cycles, 51 edits yielding one apply, no writes in menus, interrupted resume, and no duplicate apply\n";
 }

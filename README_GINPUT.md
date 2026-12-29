@@ -1,3 +1,18 @@
+# GInput Beta 4.3.3 — Apply controller scheme on resume
+
+- Either Left or Right (or A/Cross) cycles the local Classic/Modern preview.
+  The controls diagram updates instantly, with a note that the change applies
+  on resume. No INI writes or GInput reloads occur while browsing.
+- Only the final selection is retained; returning to the live scheme cancels
+  the edit. The selected mapping is applied once after 250 ms of safe gameplay
+  outside the menus, after relevant buttons are released. Startup settings
+  similarly wait until the real game is loaded.
+- The synchronous reload is guarded against the native focus-triggered pause
+  request. If GInput still needs a genuine focus transition, Alt+Tab to finish.
+- No map, cache, controller artwork or general menu-navigation changes.
+
+---
+
 # GInput Beta 4.3.2 — Control scheme selection hotfix
 
 - In the controller Controls tab, either Left or Right (or A/Cross) cycles

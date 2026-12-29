@@ -23,9 +23,9 @@ namespace parallax::sa::controller
         return (left || right || accept) ? (live == 1 ? 2 : 1) : 0;
     }
 
-    // GInput reinitializes its pad state during a scheme reload. A single false
-    // release (or dropped device ownership) must not rearm the scheme selector.
-    // Keep this independent of screen lifetime, and do not affect menu repeats.
+    // Require a real release between preview changes. Browsing is entirely local,
+    // so a short neutral interval is enough; a pending live reload still blocks
+    // changes. Do not affect held-repeat navigation elsewhere.
     class SchemeSwitchGate
     {
     public:
@@ -49,7 +49,7 @@ namespace parallax::sa::controller
             }
             if (!neutralSince_)
                 neutralSince_ = now;
-            else if (now - *neutralSince_ >= std::chrono::milliseconds(250))
+            else if (now - *neutralSince_ >= std::chrono::milliseconds(90))
             {
                 locked_ = false;
                 neutralSince_.reset();
@@ -59,6 +59,48 @@ namespace parallax::sa::controller
     private:
         bool locked_ = false;
         std::optional<Clock::time_point> neutralSince_;
+    };
+
+    // Exactly one deferred final selection, not a FIFO of button presses.
+    // Choosing the live scheme again cancels the edit. The only consumer is the
+    // gameplay update, after a continuously safe interval outside all menus.
+    class DeferredScheme
+    {
+    public:
+        int Selected(int live) const { return target_ != 0 ? target_ : live; }
+        int Pending() const { return target_; }
+
+        void Select(int live, int target)
+        {
+            if ((live != 1 && live != 2) || (target != 1 && target != 2)) return;
+            target_ = live == target ? 0 : target;
+            readySince_.reset();
+        }
+
+        int TakeWhenReady(int live, bool gameplayReady, Clock::time_point now)
+        {
+            if (!target_) return 0;
+            if (target_ == live)
+            {
+                Select(live, live);
+                return 0;
+            }
+            if (!gameplayReady || (live != 1 && live != 2))
+            {
+                readySince_.reset();
+                return 0;
+            }
+            if (!readySince_) readySince_ = now;
+            if (now - *readySince_ < std::chrono::milliseconds(250)) return 0;
+            const int target = target_;
+            target_ = 0;
+            readySince_.reset();
+            return target;
+        }
+
+    private:
+        int target_ = 0;
+        std::optional<Clock::time_point> readySince_;
     };
 
     class Snapshot

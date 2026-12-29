@@ -9,8 +9,9 @@ namespace parallax::sa::controller
     bool UsingPad();
     bool PlayStationButtons();
     int Scheme(); // live GInput value, never an optimistic UI setting
-    enum class SchemeChange { Idle, Applying, NeedsFocus, Failed };
-    bool SetScheme(int scheme);
+    int SelectedScheme(); // local preview, or the confirmed live value
+    enum class SchemeChange { Idle, Queued, Applying, NeedsFocus, Failed };
+    bool QueueScheme(int scheme); // preview only; no INI write or reload
     int RequestedScheme(); // 0 when there is no saved-but-not-yet-applied selection
     SchemeChange SchemeStatus();
     bool Southpaw();
