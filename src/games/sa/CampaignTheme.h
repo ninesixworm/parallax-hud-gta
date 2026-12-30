@@ -25,9 +25,9 @@ namespace parallax::sa::theme
                 Hex(0x253746), Hex(0x304C64), Hex(0x6B91AB), Hex(0x101B25), Hex(0x334D67),
                 Hex(0x91C8E6), Hex(0xD8ECFA), Hex(0x142333), false};
         case salf::Campaign::ViceCity:
-            return {"VICE CITY", Hex(0x784A6D), Hex(0x966079).WithAlpha(236), Hex(0x522F53).WithAlpha(236),
-                Hex(0x3D2443), Hex(0x533653), Hex(0xB77997), Hex(0x271B2C), Hex(0x72465F),
-                Hex(0x71DBCD), Hex(0xC4F4EC), Hex(0x301D31), false};
+            return {"VICE CITY", Hex(0x96305F), Hex(0xC44982).WithAlpha(236), Hex(0x742552).WithAlpha(236),
+                Hex(0x451732), Hex(0x64234C), Hex(0xBE6094), Hex(0x311427), Hex(0x8A315F),
+                Hex(0xFFA1CF), Hex(0xFFD2E7), Hex(0x39172D), false};
         default:
             return {"SAN ANDREAS", Hex(0x4F6C49), Hex(0x5E7E57).WithAlpha(236), Hex(0x33502F).WithAlpha(236),
                 Hex(0x263D26), Hex(0x3A6138), Hex(0xA3BF8A), Hex(0x16201A), Hex(0x3F663C),

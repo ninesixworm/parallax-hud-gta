@@ -247,6 +247,7 @@
     <ClInclude Include="ControlsTab.h" />
     <ClInclude Include="Controller.h" />
     <ClInclude Include="Campaign.h" />
+    <ClInclude Include="CampaignSource.h" />
     <ClInclude Include="CampaignTheme.h" />
     <ClInclude Include="ActiveTheme.h" />
     <ClInclude Include="Salf.h" />

@@ -15,6 +15,7 @@
 #include "core/files/Paths.h"
 #include "core/files/TextTable.h"
 #include "core/files/Textures.h"
+#include "games/sa/CampaignSource.h"
 
 using namespace parallax;
 using namespace parallax::files;
@@ -324,4 +325,26 @@ TEST_CASE("legacy water rectangles are converted without interpreting comments a
     REQUIRE(water[0].corners.size() == 4);
     CHECK(water[0].corners[0] == Vec3{-10,-20,2});
     CHECK(water[0].corners[2] == Vec3{10,20,2});
+}
+
+TEST_CASE("SALF map sources use the executable folder and real update subdirectories")
+{
+    namespace salf = parallax::sa::salf;
+    const std::filesystem::path root = "Some arbitrary GTA installation (with spaces)";
+    const auto sa = salf::Source(salf::Campaign::SanAndreas, root);
+    const auto iii = salf::Source(salf::Campaign::LibertyCity, root);
+    const auto vc = salf::Source(salf::Campaign::ViceCity, root);
+    REQUIRE(sa);
+    REQUIRE(iii);
+    REQUIRE(vc);
+    CHECK(sa->root == root);
+    CHECK(iii->root == root / "update" / "gta3");
+    CHECK(vc->root == root / "update" / "gtavc");
+    CHECK(iii->mainData == "data/gta3.dat");
+    CHECK(vc->mainData == "data/gta_vc.dat");
+    CHECK(iii->archive == "models/gta3.img");
+    CHECK(vc->archive == "models/gta3.img");
+    CHECK(iii->layout == GameLayout::LibertyCity);
+    CHECK(vc->layout == GameLayout::ViceCity);
+    CHECK_FALSE(salf::Source(salf::Campaign::Unknown, root));
 }

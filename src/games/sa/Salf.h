@@ -11,8 +11,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <optional>
-#include "core/files/Level.h"
-#include "games/sa/Campaign.h"
+#include "games/sa/CampaignSource.h"
 
 namespace parallax::sa::salf
 {
@@ -24,9 +23,7 @@ namespace parallax::sa::salf
     struct Api
     {
         using ActiveFn = int (__cdecl*)();
-        using RootFn = const char* (__cdecl*)(int);
         ActiveFn active = nullptr;
-        RootFn root = nullptr;
     };
 
     inline Api Resolve()
@@ -44,8 +41,8 @@ namespace parallax::sa::salf
         const auto* table = *reinterpret_cast<const std::uintptr_t* const*>(symbol);
         if (reinterpret_cast<std::uintptr_t>(table) != base + 0x2332b0 ||
             table[0] != 0x1a0 || table[1] != 1 ||
-            table[3] != base + 0x152d0 || table[5] != base + 0x15370) return {};
-        return {reinterpret_cast<Api::ActiveFn>(table[3]), reinterpret_cast<Api::RootFn>(table[5])};
+            table[3] != base + 0x152d0) return {};
+        return {reinterpret_cast<Api::ActiveFn>(table[3])};
     }
 
     inline const Api& Functions()
@@ -69,24 +66,11 @@ namespace parallax::sa::salf
         const int id = api.active();
         if (id < 0 || id > 2) return Campaign::Unknown;
         // The SCM identifies the actual campaign; the API confirms a title is loaded.
-        // Root lookup below uses the active ID, not an assumed mapping of enum values.
+        // The selected campaign determines its own directory; no API display name is used as a path.
         if (b == 0x730000ab) return Campaign::SanAndreas;
         if (a == 0x64010002 && b == 0x43) return Campaign::LibertyCity;
         if (a == 0x20010002 && b == 0x6d000086) return Campaign::ViceCity;
         return Campaign::Unknown;
     }
 
-    inline std::optional<files::LevelSource> Source(Campaign title, const std::filesystem::path& saRoot)
-    {
-        if (title == Campaign::SanAndreas) return files::LevelSource{saRoot};
-        if (title == Campaign::Unknown || !Functions().root) return std::nullopt;
-        const char* path = Functions().root(Functions().active());
-        if (!path || !*path) return std::nullopt;
-        std::filesystem::path root(path);
-        if (root.is_relative()) root = saRoot / root;
-        const bool iii = title == Campaign::LibertyCity;
-        return files::LevelSource{root.lexically_normal(),
-            iii ? files::GameLayout::LibertyCity : files::GameLayout::ViceCity,
-            iii ? "data/gta3.dat" : "data/gta_vc.dat", "models/gta3.img"};
-    }
 }
