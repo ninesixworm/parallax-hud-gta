@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <ios>
 #include <numeric>
+#include <string>
 #include <string_view>
 #include <system_error>
 #include <utility>
@@ -135,7 +136,7 @@ namespace parallax::sa::baker
         hash.Add(kBakerVersion);
         if (source.layout != files::GameLayout::SanAndreas)
         {
-            hash.Add(0x53414c460001ull);
+            hash.Add(0x53414c460002ull);
             hash.Add(static_cast<unsigned>(source.layout));
             for (const auto ch : source.root.native()) hash.Add(static_cast<std::uint64_t>(ch));
         }
@@ -168,13 +169,31 @@ namespace parallax::sa::baker
         files::AddArchives(archives, source);
         files::Level level = files::ReadLevel(source, archives);
         World world = LoadWorld(level, archives, workers);
-        const files::RoadNetwork network = guest ? files::RoadNetwork{} : files::ReadRoadNetwork(archives);
+        files::RoadNetwork network = guest ? files::ReadLegacyRoadNetwork(source, level) : files::ReadRoadNetwork(archives);
+        if (guest && network.links.empty())
+        {
+            // Some SALF installs contain converted path data in their own archive.
+            // Never look at the host San Andreas archive for a guest campaign.
+            for (int i = 0; i < files::kPathSquares; ++i)
+            {
+                if (archives.Has("nodes" + std::to_string(i) + ".dat"))
+                {
+                    network = files::ReadRoadNetwork(archives);
+                    log::Info("SALF: trying converted guest path nodes");
+                    break;
+                }
+            }
+        }
+        if (guest) log::Info("SALF: guest road network: {} nodes, {} links", network.nodes.size(), network.links.size());
         const std::vector<std::vector<Vec3>> tracks = guest ? std::vector<std::vector<Vec3>>{} : files::ReadTracks(game);
         const auto waterText = files::ReadText(game / "data" / "water.dat");
-        const WaterMap water(guest ? files::ReadLegacyWater(waterText) : files::ReadWater(waterText));
+        const auto waterShapes = guest ? files::ReadLegacyWater(waterText) : files::ReadWater(waterText);
+        const float ocean = guest ? files::LegacyOceanHeight(waterShapes) : 0.0f;
+        const WaterMap water(waterShapes);
+        if (guest) log::Info("SALF: {} legacy water rectangles, ocean height {}", waterShapes.size(), ocean);
 
         steps.Begin("the ground", 0.11f);
-        Ground ground = FindGround(world, network, tracks, water, workers);
+        Ground ground = FindGround(world, network, tracks, water, workers, guest, ocean);
 
         steps.Begin("houses and bridges", 0.02f);
         Parts parts = FindParts(world, ground, workers);
@@ -190,10 +209,12 @@ namespace parallax::sa::baker
         std::vector<TunnelMouth> mouths;
         {
             const SurfaceFinder surfaces = MakeGroundFinder(world, parts);
-            roads = FindRoadLines(world, ground, parts, visible, surfaces, network, tracks, workers);
-            roadShapes = MakeRoadShapes(roads.lines, surfaces, workers);
+            roads = FindRoadLines(world, ground, parts, visible, surfaces, network, tracks, workers, !guest);
+            roadShapes = MakeRoadShapes(roads.lines, surfaces, workers, !guest);
             mouths = FindTunnelMouths(world, parts, roads.lines, workers);
-            extras.roads = MakeRoadGraph(network, roads.lines);
+            // Guest road data already contains tightly spaced points. Keep its topology and
+            // coordinates authoritative; SA's fitted lines can snap to the wrong street.
+            extras.roads = MakeRoadGraph(network, guest ? std::vector<RoadLine>{} : roads.lines);
         }
         extras.bars = MakeBars(world, ground, parts, level, archives, workers, scene);
         KeepVisibleFaces(visible, world, ground, parts);
@@ -212,7 +233,7 @@ namespace parallax::sa::baker
             ground.cover = {};
 
             steps.Begin("the sea", 0.01f);
-            AddSea(ground, water, zones, workers, scene);
+            AddSea(ground, water, zones, workers, scene, guest, ocean);
 
             steps.Begin("the land", 0.10f);
             LandHeights heights = AddLand(world, ground, parts, plates, water, zones, workers, scene);

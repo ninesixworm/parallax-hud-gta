@@ -1,6 +1,9 @@
 #include "core/files/Paths.h"
 
 #include <algorithm>
+#include <array>
+#include <limits>
+#include <optional>
 #include <cmath>
 #include <cstddef>
 #include <format>
@@ -361,9 +364,242 @@ namespace parallax::files
             const float z = row.Number(0), x1 = row.Number(1), y1 = row.Number(2);
             const float x2 = row.Number(3), y2 = row.Number(4);
             if (x1 < x2 && y1 < y2)
-                shapes.push_back({{{x1,y1,z},{x2,y1,z},{x2,y2,z},{x1,y2,z}}});
+                shapes.push_back({{{x1,y1,z},{x2,y1,z},{x1,y2,z},{x2,y2,z}}});
         });
         return shapes;
+    }
+
+    float LegacyOceanHeight(const std::vector<WaterShape>& shapes)
+    {
+        float ocean = 0.0f;
+        float largest = 0.0f;
+        for (const auto& shape : shapes)
+        {
+            if (shape.corners.size() != 4) continue;
+            const auto& a = shape.corners[0];
+            const auto& d = shape.corners[3];
+            const float area = std::fabs((d.x - a.x) * (d.y - a.y));
+            if (area > largest && std::isfinite(area) && std::isfinite(a.z))
+            {
+                largest = area;
+                ocean = a.z;
+            }
+        }
+        return ocean;
+    }
+    namespace
+    {
+        struct LegacyPoint
+        {
+            int type = 0, next = -1, lanes = 0;
+            Vec3 local;
+        };
+
+        struct LegacyGroup
+        {
+            int model = -1; // III: attached to an IPL object; VC: absolute positions
+            bool car = false;
+            std::array<LegacyPoint, 12> points{};
+        };
+
+        // Each group is exactly twelve rows; null entries still occupy a slot.
+        // A malformed group is discarded as a unit, never partially interpreted.
+        std::vector<LegacyGroup> ReadLegacyGroups(std::string_view text, GameLayout layout)
+        {
+            std::vector<LegacyGroup> groups;
+            LegacyGroup group;
+            bool active = false, valid = false;
+            int count = 12;
+            std::vector<std::string_view> fields;
+            ForEachLine(text, [&](std::string_view line)
+            {
+                SplitFields(line.substr(0, line.find(';')), fields);
+                if (fields.empty()) return;
+                const auto name = Lower(fields[0]);
+                if (fields.size() == 1)
+                {
+                    active = name == "path";
+                    count = 12;
+                    return;
+                }
+                if (!active) return;
+                const Row row(fields);
+                const bool iii = layout == GameLayout::LibertyCity;
+                const bool header = iii ? (fields.size() == 3 && (name == "car" || name == "ped"))
+                                        : (fields.size() == 2 && fields[1] == "-1");
+                if (header)
+                {
+                    group = {};
+                    valid = false;
+                    count = 0;
+                    try
+                    {
+                        group.car = iii ? name == "car" : row.Integer(0) == 1;
+                        group.model = iii ? row.Integer(1) : -1;
+                        valid = true;
+                    }
+                    catch (const FileError&) {}
+                    return;
+                }
+                if (count >= 12) return;
+                try
+                {
+                    auto& p = group.points[count];
+                    p.type = row.Integer(0);
+                    p.next = row.Integer(1);
+                    p.local = Vec3{row.Number(3), row.Number(4), row.Number(5)} * (1.0f / 16.0f);
+                    p.lanes = std::clamp(row.Integer(7), 0, 7) + std::clamp(row.Integer(8), 0, 7);
+                    if (p.type < 0 || p.type > 2 || p.next < -1 || p.next >= 12 ||
+                        !std::isfinite(p.local.x) || !std::isfinite(p.local.y) || !std::isfinite(p.local.z))
+                        valid = false;
+                }
+                catch (const FileError&) { valid = false; }
+                if (++count == 12 && valid && group.car) groups.push_back(group);
+            });
+            return groups;
+        }
+
+        // Same inverse quaternion and scale as the map geometry baker.
+        Vec3 LegacyWorldPoint(const Vec3& p, const Placement& place)
+        {
+            const Vec3 q{-place.rotation.x, -place.rotation.y, -place.rotation.z};
+            const float w = place.rotation.w;
+            const float norm = Dot(q, q) + w*w;
+            const Vec3 v{p.x*place.scale.x, p.y*place.scale.y, p.z*place.scale.z};
+            if (!(norm > 1e-8f) || !std::isfinite(norm)) return place.position + v;
+            const Vec3 t = Cross(q, v) * (2.0f / norm);
+            return place.position + v + t*w + Cross(q, t);
+        }
+
+        class LegacyNetwork
+        {
+        public:
+            void Add(const LegacyGroup& group, const Placement* place)
+            {
+                ++group_;
+                constexpr auto missing = std::numeric_limits<std::uint32_t>::max();
+                std::array<std::uint32_t, 12> ids;
+                ids.fill(missing);
+                std::array<bool, 12> used{};
+                int lanes = 2;
+                for (std::size_t i = 0; i < group.points.size(); ++i)
+                {
+                    const auto& p = group.points[i];
+                    if (p.type == 0) continue;
+                    if (p.type == 1 && p.lanes > 0) lanes = std::max(lanes, p.lanes);
+                    if (p.next >= 0 && static_cast<std::size_t>(p.next) != i &&
+                        group.points[p.next].type != 0)
+                        used[i] = used[p.next] = true;
+                }
+                for (std::size_t i = 0; i < group.points.size(); ++i)
+                {
+                    const auto& p = group.points[i];
+                    if (!used[i]) continue;
+                    const Vec3 at = place ? LegacyWorldPoint(p.local, *place) : p.local;
+                    if (!std::isfinite(at.x) || !std::isfinite(at.y) || !std::isfinite(at.z) ||
+                        std::fabs(at.x) > 3070.0f || std::fabs(at.y) > 3070.0f ||
+                        at.z < -100.0f || at.z > 600.0f) continue;
+                    ids[i] = Node(at, p.type == 1);
+                }
+                for (std::size_t i = 0; i < group.points.size(); ++i)
+                {
+                    const auto n = group.points[i].next;
+                    if (n < 0 || ids[i] == missing || ids[n] == missing || ids[i] == ids[n]) continue;
+                    const auto ends = std::minmax(ids[i], ids[n]);
+                    auto& link = links_[{ends.first, ends.second}];
+                    // Direction conventions differ by piece. This preview treats
+                    // legacy links as bidirectional rather than guessing lane direction.
+                    link = {ends.first, ends.second, std::max(link.lanes, lanes), true, 1, 1};
+                }
+            }
+
+            RoadNetwork Take()
+            {
+                for (const auto& [ends, link] : links_) network_.links.push_back(link);
+                return std::move(network_);
+            }
+
+        private:
+            struct Endpoint { std::uint32_t node, group; };
+            using Cell = std::pair<int, int>;
+
+            std::uint32_t Node(Vec3 at, bool external)
+            {
+                const Cell cell{static_cast<int>(std::floor(at.x)), static_cast<int>(std::floor(at.y))};
+                if (external)
+                {
+                    std::optional<std::uint32_t> best;
+                    float nearest = 3.0f;
+                    for (int x = cell.first - 1; x <= cell.first + 1; ++x)
+                    for (int y = cell.second - 1; y <= cell.second + 1; ++y)
+                    {
+                        const auto found = ends_.find({x,y});
+                        if (found == ends_.end()) continue;
+                        for (const auto& end : found->second)
+                        {
+                            if (end.group == group_) continue;
+                            const auto& p = network_.nodes[end.node].position;
+                            // Only external endpoints can connect pieces. The Z
+                            // check keeps overlapping bridges/tunnels separate.
+                            if (std::fabs(at.x-p.x) > 1.0f || std::fabs(at.y-p.y) > 1.0f ||
+                                std::fabs(at.z-p.z) > 2.0f) continue;
+                            const float distance = Length(at-p);
+                            if (distance < nearest) { nearest = distance; best = end.node; }
+                        }
+                    }
+                    if (best) return *best;
+                }
+                const auto id = static_cast<std::uint32_t>(network_.nodes.size());
+                network_.nodes.push_back({at,false});
+                if (external) ends_[cell].push_back({id,group_});
+                return id;
+            }
+
+            RoadNetwork network_;
+            std::map<Cell, std::vector<Endpoint>> ends_;
+            std::map<std::pair<std::uint32_t,std::uint32_t>, RoadLink> links_;
+            std::uint32_t group_ = 0;
+        };
+    }
+
+    RoadNetwork ReadLegacyRoadNetwork(const LevelSource& source, const Level& level)
+    {
+        const auto layout = source.layout;
+        if (layout == GameLayout::SanAndreas) return {};
+        auto paths = LevelFiles(source);
+        const bool iii = layout == GameLayout::LibertyCity;
+        if (!iii) paths.push_back(source.root / "data/maps/paths.ipl");
+        std::set<std::filesystem::path> read;
+        std::vector<LegacyGroup> groups;
+        for (const auto& path : paths)
+        {
+            if (Lower(path.extension().string()) != (iii ? ".ide" : ".ipl") ||
+                !read.insert(path.lexically_normal()).second) continue;
+            try
+            {
+                auto fileGroups = ReadLegacyGroups(ReadText(path), layout);
+                groups.insert(groups.end(), fileGroups.begin(), fileGroups.end());
+            }
+            catch (const FileError& error)
+            {
+                log::Warning("SALF: road file left out: {}", error.what());
+            }
+        }
+        LegacyNetwork network;
+        if (iii)
+        {
+            std::unordered_map<int, std::vector<const LegacyGroup*>> models;
+            for (const auto& group : groups) models[group.model].push_back(&group);
+            const auto placements = OutdoorPlacements(level, 12, {});
+            for (const auto& place : placements)
+            {
+                if (const auto found = models.find(place.object); found != models.end())
+                    for (const auto* group : found->second) network.Add(*group, &place);
+            }
+        }
+        else for (const auto& group : groups) network.Add(group, nullptr);
+        log::Info("SALF: read {} legacy car path groups", groups.size());
+        return network.Take();
     }
 
 }

@@ -60,4 +60,6 @@ namespace parallax::files
 
     std::vector<WaterShape> ReadWater(std::string_view text);
     std::vector<WaterShape> ReadLegacyWater(std::string_view text);
+    float LegacyOceanHeight(const std::vector<WaterShape>& shapes);
+    RoadNetwork ReadLegacyRoadNetwork(const LevelSource& source, const Level& level);
 }

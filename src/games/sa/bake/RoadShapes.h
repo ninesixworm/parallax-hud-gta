@@ -41,5 +41,5 @@ namespace parallax::sa::baker
 
     // `ground` comes from MakeGroundFinder. Also gives the lines their sheets, and highways a softer end where they go on
     // as ordinary roads.
-    RoadShapes MakeRoadShapes(std::vector<RoadLine>& lines, const SurfaceFinder& ground, const Workers& workers);
+    RoadShapes MakeRoadShapes(std::vector<RoadLine>& lines, const SurfaceFinder& ground, const Workers& workers, bool saCorrections = true);
 }

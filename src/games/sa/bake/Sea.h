@@ -12,5 +12,5 @@
 namespace parallax::sa::baker
 {
     void AddSea(const Ground& ground, const WaterMap& water, const ZoneMap& zones, const Workers& workers,
-                bake::SceneBuilder& scene);
+                bake::SceneBuilder& scene, bool guest = false, float ocean = 0.0f);
 }

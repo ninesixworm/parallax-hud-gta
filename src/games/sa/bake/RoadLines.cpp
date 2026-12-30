@@ -675,12 +675,12 @@ namespace parallax::sa::baker
                 });
             }
 
-            std::vector<RoadLine> Fit(std::vector<Draft> drafts)
+            std::vector<RoadLine> Fit(std::vector<Draft> drafts, bool saCorrections)
             {
                 workers_.ForEach(drafts.size(), [&](std::size_t i) { MeasureTarmac(drafts[i]); });
                 SplitBySurface(drafts);
                 JoinDeadEnds(drafts);
-                AddMissingRoads(drafts);
+                if (saCorrections) AddMissingRoads(drafts);
 
                 std::vector<std::vector<RoadLine>> results(drafts.size());
                 workers_.ForEach(drafts.size(), [&](std::size_t i)
@@ -1627,7 +1627,7 @@ namespace parallax::sa::baker
     RoadLines FindRoadLines(const World& world, const Ground& ground, const Parts& parts,
                             const std::vector<std::uint8_t>& visible, const SurfaceFinder& surfaces,
                             const files::RoadNetwork& network, const std::vector<std::vector<Vec3>>& tracks,
-                            const Workers& workers)
+                            const Workers& workers, bool saCorrections)
     {
         LineDrawer drawer(network.nodes, network.links);
         std::vector<Draft> drafts = drawer.Draw();
@@ -1664,7 +1664,7 @@ namespace parallax::sa::baker
         }
         RoadLines result;
         result.junctions = drawer.Junctions();
-        result.lines = LineFitter(world, ground, parts, visible, surfaces, workers).Fit(std::move(drafts));
+        result.lines = LineFitter(world, ground, parts, visible, surfaces, workers).Fit(std::move(drafts), saCorrections);
         return result;
     }
 }

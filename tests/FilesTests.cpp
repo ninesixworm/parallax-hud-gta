@@ -16,6 +16,9 @@
 #include "core/files/TextTable.h"
 #include "core/files/Textures.h"
 #include "games/sa/CampaignSource.h"
+#include "games/sa/bake/WaterMap.h"
+#include "games/sa/bake/RoadGraph.h"
+#include "core/map/Roads.h"
 
 using namespace parallax;
 using namespace parallax::files;
@@ -324,7 +327,8 @@ TEST_CASE("legacy water rectangles are converted without interpreting comments a
     REQUIRE(water.size() == 1);
     REQUIRE(water[0].corners.size() == 4);
     CHECK(water[0].corners[0] == Vec3{-10,-20,2});
-    CHECK(water[0].corners[2] == Vec3{10,20,2});
+    CHECK(water[0].corners[2] == Vec3{-10,20,2});
+    CHECK(water[0].corners[3] == Vec3{10,20,2});
 }
 
 TEST_CASE("SALF map sources use the executable folder and real update subdirectories")
@@ -347,4 +351,70 @@ TEST_CASE("SALF map sources use the executable folder and real update subdirecto
     CHECK(iii->layout == GameLayout::LibertyCity);
     CHECK(vc->layout == GameLayout::ViceCity);
     CHECK_FALSE(salf::Source(salf::Campaign::Unknown, root));
+}
+
+TEST_CASE("legacy ocean rectangles cover all four corners, not a triangular wedge")
+{
+    namespace b = parallax::sa::baker;
+    const auto shapes = ReadLegacyWater("6, -20, -20, 20, 20\n15, 30, 30, 31, 31\n");
+    CHECK(LegacyOceanHeight(shapes) == 6.0f);
+    const b::WaterMap water(shapes);
+    for (const auto [x, y] : {std::pair{-15,-15}, {15,-15}, {-15,15}, {15,15}})
+        CHECK(water.At(b::PixelOf(static_cast<float>(x)), b::PixelOf(static_cast<float>(y))) == 6.0f);
+}
+
+namespace
+{
+    std::string PathGroup(std::string_view head, std::string_view a, std::string_view b)
+    {
+        std::string result(head);
+        result += "\n"; result += a; result += "\n"; result += b; result += "\n";
+        for (int i = 2; i < 12; ++i) result += "0,-1,0,0,0,0,0,0,0\n";
+        return result;
+    }
+}
+
+TEST_CASE("Vice City roads join neighboring pieces but not an overlapping elevated road or boat path")
+{
+    const test::Folder folder;
+    const LevelSource source{folder.Path(), GameLayout::ViceCity, "data/gta_vc.dat", "models/gta3.img"};
+    folder.Write("data/gta_vc.dat", "IPL data/maps/paths.ipl\n");
+    std::string text = "path\n";
+    text += PathGroup("1,-1", "2,1,0,0,0,0,0,0,0", "1,0,0,160,0,0,0,1,1");
+    text += PathGroup("1,-1", "1,1,0,160,0,0,0,1,1", "2,0,0,320,0,0,0,0,0");
+    text += PathGroup("1,-1", "1,1,0,160,0,320,0,1,1", "2,0,0,320,0,320,0,0,0");
+    text += PathGroup("2,-1", "1,1,0,640,0,0,0,1,1", "2,0,0,960,0,0,0,0,0");
+    folder.Write("data/maps/paths.ipl", text + "end\n");
+    const auto n = ReadLegacyRoadNetwork(source, {});
+    REQUIRE(n.nodes.size() == 5);
+    REQUIRE(n.links.size() == 3);
+    auto graph = parallax::sa::baker::MakeRoadGraph(n, {});
+    const auto convert = [](const auto& points) {
+        std::vector<parallax::map::Vector> out;
+        for (const auto& p : points) out.push_back({p.x,p.y,p.z});
+        return out;
+    };
+    const parallax::map::Roads roads(convert(graph.junctions), graph.roads, convert(graph.points));
+    auto route = roads.FindRoute({0,0,0},{20,0,0});
+    REQUIRE(route);
+    CHECK(route->length == doctest::Approx(20.0f));
+    CHECK_FALSE(roads.FindRoute({0,0,0},{20,0,20}));
+}
+
+TEST_CASE("Liberty City roads transform their local coordinates with the placement rotation")
+{
+    const test::Folder folder;
+    const LevelSource source{folder.Path(), GameLayout::LibertyCity, "data/gta3.dat", "models/gta3.img"};
+    folder.Write("data/gta3.dat", "IDE data/maps/test.ide\nIPL data/maps/test.ipl\n");
+    const auto ide = std::string("objs\n1, test, txd, 100, 0\nend\npath\n") +
+        PathGroup("car,1,test", "2,1,0,0,0,0,0,0,0", "1,0,0,160,0,0,0,1,1") + "end\n";
+    folder.Write("data/maps/test.ide", ide);
+    folder.Write("data/maps/test.ipl", "inst\n1,test,100,200,3,1,1,1,0,0,0.70710678,0.70710678\nend\n");
+    const auto level = ReadLevel(source, Archives{});
+    const auto n = ReadLegacyRoadNetwork(source, level);
+    REQUIRE(n.nodes.size() == 2);
+    REQUIRE(n.links.size() == 1);
+    CHECK(n.nodes[0].position == Vec3{100,200,3});
+    CHECK(n.nodes[1].position.x == doctest::Approx(100.0f));
+    CHECK(n.nodes[1].position.y == doctest::Approx(190.0f));
 }

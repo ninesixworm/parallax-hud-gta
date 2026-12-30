@@ -500,8 +500,8 @@ namespace parallax::sa::baker
         class GroundFinder
         {
         public:
-            GroundFinder(const World& world, const WaterMap& water, const Workers& workers)
-                : world_(world), water_(water), workers_(workers), traits_(FindTraits()),
+            GroundFinder(const World& world, const WaterMap& water, const Workers& workers, bool guest, float ocean)
+                : world_(world), water_(water), workers_(workers), guest_(guest), ocean_(ocean), traits_(FindTraits()),
                   index_(world, kIndexCell,
                          [this](std::uint32_t face) { return (traits_[face] & (kCandidate | kCeiling | kPlate)) != 0; })
             {
@@ -1187,10 +1187,12 @@ namespace parallax::sa::baker
                         constexpr int kEdge = kMapSide / 2 - 2990;
                         const bool isEdge = std::min({x, y, kMapSide - 1 - x, kMapSide - 1 - y}) < kEdge;
                         const bool isKnown = top != kNoSurface;
-                        const bool isLand = isKnown ? top > level + 0.02f : level == kNoWater && !isEdge;
-                        ground_.heights.At(x, y) = PackHeight(isKnown ? top : level == kNoWater ? 0.0f : level);
+                        // The SA assumption that empty pixels inside its borders are land
+                        // is not valid for the smaller III/VC maps and creates ghost islands.
+                        const bool isLand = isKnown ? top > level + 0.02f : !guest_ && level == kNoWater && !isEdge;
+                        ground_.heights.At(x, y) = PackHeight(isKnown ? top : level == kNoWater ? ocean_ : level);
                         ground_.land.At(x, y) = static_cast<std::uint8_t>((isLand ? kLand : 0) | (isKnown ? kKnown : 0) |
-                                                                          (level > 0.05f ? kRaisedWater : 0));
+                                                                          (level > ocean_ + 0.05f ? kRaisedWater : 0));
                         const bool isBelowQuay = decks.Data()[pixel] != kNoSurface && (traits_[face] & kSeabed) != 0;
                         const bool isVisible = isKnown && top >= level - 0.3f && !isBelowQuay;
                         ground_.cover.At(x, y) =
@@ -1442,7 +1444,7 @@ namespace parallax::sa::baker
                         for (int x = core.left; x < core.right; ++x)
                         {
                             const std::uint8_t flags = ground_.land.At(x, y);
-                            const bool isWater = (flags & kLand) == 0 && water.At(x - core.left, y - core.bottom) != kNoWater;
+                            const bool isWater = (flags & kLand) == 0 && (guest_ || water.At(x - core.left, y - core.bottom) != kNoWater);
                             if ((flags & kKnown) == 0 && !isWater)
                             {
                                 ground_.heights.At(x, y) = static_cast<std::int16_t>(
@@ -1460,6 +1462,8 @@ namespace parallax::sa::baker
             const World& world_;
             const WaterMap& water_;
             const Workers& workers_;
+            bool guest_;
+            float ocean_;
             std::vector<std::uint8_t> traits_;
             FaceIndex index_;
             std::vector<std::uint8_t> hasPixels_;
@@ -1495,8 +1499,8 @@ namespace parallax::sa::baker
     }
 
     Ground FindGround(const World& world, const files::RoadNetwork& roads, const std::vector<std::vector<Vec3>>& tracks,
-                      const WaterMap& water, const Workers& workers)
+                      const WaterMap& water, const Workers& workers, bool guest, float ocean)
     {
-        return GroundFinder(world, water, workers).Find(roads, tracks);
+        return GroundFinder(world, water, workers, guest, ocean).Find(roads, tracks);
     }
 }

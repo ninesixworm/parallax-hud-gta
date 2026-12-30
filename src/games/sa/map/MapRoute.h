@@ -15,5 +15,5 @@ namespace parallax::sa
         float length = 0.0f; // meters
     };
 
-    Way FindWay(const map::Scene& scene, const map::Vector& player, float x, float y);
+    Way FindWay(const map::Scene& scene, const map::Vector& player, float x, float y, bool requireRoad = false);
 }

@@ -73,7 +73,7 @@ namespace parallax::sa::baker
     RoadLines FindRoadLines(const World& world, const Ground& ground, const Parts& parts,
                             const std::vector<std::uint8_t>& visible, const SurfaceFinder& surfaces,
                             const files::RoadNetwork& network, const std::vector<std::vector<Vec3>>& tracks,
-                            const Workers& workers);
+                            const Workers& workers, bool saCorrections = true);
 
     // Parts of a line with the same value: calls use(first, end) for each of them.
     template <typename Values, typename Use>

@@ -32,5 +32,5 @@ Copy-Item 'bin\Release\ParallaxHUD.SA.asi' $mod
 Copy-Item 'assets' (Join-Path $mod 'ParallaxHUD') -Recurse
 Copy-Item 'README_GINPUT.md' (Join-Path $out 'package\README_GINPUT.md')
 Copy-Item 'README_SALF.md' (Join-Path $out 'package\README_SALF.md')
-Compress-Archive -Path "$out\package\*" -DestinationPath "$out\ParallaxHUD_GInput_Performance_v0.2.1-beta4.4.2.zip"
-Write-Host "Created $out\ParallaxHUD_GInput_Performance_v0.2.1-beta4.4.2.zip"
+Compress-Archive -Path "$out\package\*" -DestinationPath "$out\ParallaxHUD_GInput_Performance_v0.2.1-beta4.4.3.zip"
+Write-Host "Created $out\ParallaxHUD_GInput_Performance_v0.2.1-beta4.4.3.zip"

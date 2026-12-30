@@ -176,7 +176,7 @@ namespace parallax::sa::map_screen
             {
                 prompts.push_back({kSelect, "ENTER"});
             }
-            else if (!state.guest && !game_info::MarksHidden())
+            else if (!game_info::MarksHidden())
             {
                 prompts.push_back({state.onWaypoint ? kRemove : kSet, "ENTER"});
             }
@@ -208,7 +208,7 @@ namespace parallax::sa::map_screen
         void FollowWaypoint(State& state)
         {
             const std::optional<game_info::Place> goal =
-                (state.guest || game_info::MarksHidden()) ? std::nullopt : game_info::Waypoint();
+                game_info::MarksHidden() ? std::nullopt : game_info::Waypoint();
             if (goal == state.goal)
             {
                 return;
@@ -218,7 +218,7 @@ namespace parallax::sa::map_screen
             if (goal)
             {
                 const game_info::Player player = game_info::FindPlayer();
-                state.way = FindWay(*state.scene, {player.x, player.y, player.z}, goal->x, goal->y);
+                state.way = FindWay(*state.scene, {player.x, player.y, player.z}, goal->x, goal->y, state.guest);
             }
             state.overlay.ShowRoute(state.way.points);
         }
@@ -266,10 +266,13 @@ namespace parallax::sa::map_screen
         {
             const std::optional<MapMarks::Target> target = state.marks.Pointed();
             // To the waypoint it is the length of the route, to other places the direct way.
-            const std::string wayLength = game_info::Distance(state.way.length);
+            static constexpr Text kNoRoute = localization::Same("NO ROAD ROUTE", "НЕМАЄ МАРШРУТУ", "НЕТ МАРШРУТА");
+            static constexpr Text kWaypoint = localization::Same("WAYPOINT", "МІТКА", "МЕТКА");
+            const std::string wayLength = state.guest && state.way.points.empty() ? std::string(Tr(kNoRoute)) :
+                game_info::Distance(state.way.length);
             if (!target)
             {
-                return state.onWaypoint ? std::optional(Card{game_info::WaypointName(),
+                return state.onWaypoint ? std::optional(Card{state.guest ? std::string(Tr(kWaypoint)) : game_info::WaypointName(),
                                                              DistrictName(state, state.goal->x, state.goal->y), wayLength})
                                         : std::nullopt;
             }

@@ -1400,9 +1400,9 @@ namespace parallax::sa::baker
         }
     }
 
-    RoadShapes MakeRoadShapes(std::vector<RoadLine>& lines, const SurfaceFinder& ground, const Workers& workers)
+    RoadShapes MakeRoadShapes(std::vector<RoadLine>& lines, const SurfaceFinder& ground, const Workers& workers, bool saCorrections)
     {
-        TrimHook(lines);
+        if (saCorrections) TrimHook(lines);
         SheetFinder(lines).Find();
         NarrowEnds(lines);
         RoadShapes shapes;

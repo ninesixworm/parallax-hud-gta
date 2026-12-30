@@ -73,5 +73,5 @@ namespace parallax::sa::baker
 
     // `tracks` are the railways: bridges that only trains use are ground as well.
     Ground FindGround(const World& world, const files::RoadNetwork& roads, const std::vector<std::vector<Vec3>>& tracks,
-                      const WaterMap& water, const Workers& workers);
+                      const WaterMap& water, const Workers& workers, bool guest = false, float ocean = 0.0f);
 }

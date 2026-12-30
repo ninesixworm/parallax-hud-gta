@@ -80,6 +80,7 @@
   </ItemGroup>
   <ItemGroup>
     <ClCompile Include="..\src\core\Log.cpp" />
+    <ClCompile Include="..\src\core\map\Roads.cpp" />
     <ClCompile Include="..\src\core\Module.cpp" />
     <ClCompile Include="..\src\games\sa\Letters.cpp" />
     <ClCompile Include="BakerTests.cpp" />

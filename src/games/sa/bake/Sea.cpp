@@ -96,7 +96,8 @@ namespace parallax::sa::baker
         class Depths
         {
         public:
-            Depths(const Ground& ground, const WaterMap& water, const ZoneMap& zones, const Workers& workers)
+            Depths(const Ground& ground, const WaterMap& water, const ZoneMap& zones, const Workers& workers, bool guest, float ocean)
+                : guest_(guest), ocean_(ocean)
             {
                 Grid<float> land(kMapSide / kFine, kMapSide / kFine);
                 Grid<float> sand(kMapSide / kCoarse, kMapSide / kCoarse);
@@ -202,6 +203,8 @@ namespace parallax::sa::baker
             }
 
             // How far the land is, in meters.
+            float OceanHeight() const { return ocean_; }
+
             float DistanceAt(const Vec3& place) const
             {
                 const auto toPixel = [](float value) { return (value - kMapStart + kAround) / kDrawn; };
@@ -209,6 +212,8 @@ namespace parallax::sa::baker
             }
 
         private:
+            bool guest_;
+            float ocean_;
             static constexpr int kTile = 768;
             static constexpr float kFarAway = 1e5f; // meters
 
@@ -273,7 +278,7 @@ namespace parallax::sa::baker
                         const int middleY = y * kFine + kFine / 2;
                         known.At(x, y) = level.At(x, y) != kNoWater;
                         isPit.At(x, y) = known.At(x, y) == 0 && ground.land.At(middleX, middleY) != 0 &&
-                                         ground.HeightAt(middleX, middleY) < kPit;
+                                         ground.HeightAt(middleX, middleY) < ocean_ + kPit;
                     }
                 }
                 const Grid<float> distance = bake::SpreadValues(level, known);
@@ -283,8 +288,11 @@ namespace parallax::sa::baker
                 {
                     for (int x = kEdge; x < kPixels - kEdge; ++x)
                     {
-                        isSea_.At(x + kMargin, y + kMargin) = distance.At(x, y) * kFine < kReach &&
-                                                              std::fabs(level.At(x, y)) < kLevel && isPit.At(x, y) == 0;
+                        const bool atSea = std::fabs(level.At(x, y) - ocean_) < kLevel;
+                        // Legacy files do not describe the whole surrounding ocean.
+                        const bool implicitSea = guest_ && known.At(x, y) == 0;
+                        isSea_.At(x + kMargin, y + kMargin) = (implicitSea ||
+                            (distance.At(x, y) * kFine < kReach && atSea)) && isPit.At(x, y) == 0;
                     }
                 }
             }
@@ -402,7 +410,7 @@ namespace parallax::sa::baker
                     const auto corner = [&](int dx, int dy)
                     {
                         return Vec3{kMapStart + static_cast<float>(x + dx * kSquare),
-                                    kMapStart + static_cast<float>(y + dy * kSquare), 0.0f};
+                                    kMapStart + static_cast<float>(y + dy * kSquare), depths.OceanHeight()};
                     };
                     cutter.Cut({corner(0, 0), corner(1, 0), corner(1, 1)}, pieces);
                     cutter.Cut({corner(0, 0), corner(1, 1), corner(0, 1)}, pieces);
@@ -443,7 +451,7 @@ namespace parallax::sa::baker
         }
 
         // The open sea, far around the map.
-        std::vector<ColoredShape> MakeOpenSea()
+        std::vector<ColoredShape> MakeOpenSea(float ocean)
         {
             constexpr float kEdge = 12000.0f;
             constexpr float kInner = kSide / 2.0f;
@@ -461,7 +469,7 @@ namespace parallax::sa::baker
                         const auto corner = [&](int dx, int dy)
                         {
                             return Vec3{std::lerp(left, right, static_cast<float>(x + dx) / static_cast<float>(columns)),
-                                        std::lerp(bottom, top, static_cast<float>(y + dy) / static_cast<float>(rows)), 0.0f};
+                                        std::lerp(bottom, top, static_cast<float>(y + dy) / static_cast<float>(rows)), ocean};
                         };
                         result.push_back({{corner(0, 0), corner(1, 0), corner(1, 1)}, {color, color, color}});
                         result.push_back({{corner(0, 0), corner(1, 1), corner(0, 1)}, {color, color, color}});
@@ -477,11 +485,11 @@ namespace parallax::sa::baker
     }
 
     void AddSea(const Ground& ground, const WaterMap& water, const ZoneMap& zones, const Workers& workers,
-                bake::SceneBuilder& scene)
+                bake::SceneBuilder& scene, bool guest, float ocean)
     {
         constexpr int kTile = 384;
         constexpr int kTiles = kSide / kTile;
-        const Depths depths(ground, water, zones, workers);
+        const Depths depths(ground, water, zones, workers, guest, ocean);
         std::vector<std::vector<ColoredShape>> results(static_cast<std::size_t>(kTiles) * kTiles);
         workers.ForEach(results.size(), [&](std::size_t i)
         {
@@ -489,7 +497,7 @@ namespace parallax::sa::baker
             const int y = static_cast<int>(i / kTiles) * kTile - kAround;
             results[i] = MakeTile(depths, {x, y, x + kTile, y + kTile});
         });
-        results.push_back(MakeOpenSea());
+        results.push_back(MakeOpenSea(ocean));
         for (const std::vector<ColoredShape>& result : results)
         {
             scene.Add(map::Detail::Simple, map::Layer::Sea, result);

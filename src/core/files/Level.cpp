@@ -121,6 +121,7 @@ namespace parallax::files
             auto dir = source.root / source.archive;
             files.push_back(dir.replace_extension(".dir"));
             files.push_back(source.root / "data/water.dat");
+            if (source.layout == GameLayout::ViceCity) files.push_back(source.root / "data/maps/paths.ipl");
         }
         try
         {

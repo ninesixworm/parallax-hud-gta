@@ -25,7 +25,7 @@ namespace parallax::sa
             const Vector from = way.points.back();
             way.length += Distance(from, to);
             const std::vector<Vector> line = map::LayOnGround({{from.x, from.y}, {to.x, to.y}}, false, ground);
-            way.points.insert(way.points.end(), line.begin() + 1, line.end() - 1);
+            if (line.size() > 2) way.points.insert(way.points.end(), line.begin() + 1, line.end() - 1);
             way.points.push_back(to);
         }
 
@@ -68,26 +68,31 @@ namespace parallax::sa
         }
     }
 
-    Way FindWay(const map::Scene& scene, const Vector& player, float x, float y)
+    Way FindWay(const map::Scene& scene, const Vector& player, float x, float y, bool requireRoad)
     {
         const map::HeightGrid& ground = scene.heights.surface;
         const Vector goal{x, y, ground.At(x, y)};
         const float direct = Distance(player, goal);
 
         Way way{{player}, 0.0f};
-        if (const std::optional<map::Route> route = scene.roads.FindRoute(player, goal))
+        bool followedRoad = false;
+        if (const std::optional<map::Route> route = scene.roads.FindRoute(player, goal); route && !route->points.empty())
         {
             const float toRoad = Distance(player, route->points.front());
             const float fromRoad = Distance(route->points.back(), goal);
             // A road is no help if the way to it is longer than the way to the place itself.
-            if (toRoad + fromRoad < direct)
+            // On guest maps never invent a long straight-line GPS route across the sea.
+            constexpr float kGuestSnap = 100.0f;
+            if (requireRoad ? (toRoad <= kGuestSnap && fromRoad <= kGuestSnap) : (toRoad + fromRoad < direct))
             {
                 GoStraight(way, route->points.front(), ground);
-                const std::vector<Vector> line = RoundCorners(route->points);
+                const std::vector<Vector> line = requireRoad ? route->points : RoundCorners(route->points);
                 way.points.insert(way.points.end(), line.begin() + 1, line.end());
                 way.length += route->length;
+                followedRoad = true;
             }
         }
+        if (requireRoad && !followedRoad) return {};
         GoStraight(way, goal, ground);
         return way;
     }
