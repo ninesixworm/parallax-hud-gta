@@ -9,6 +9,7 @@
 #include "core/Version.h"
 #include "core/render/Color.h"
 #include "games/sa/Fonts.h"
+#include "games/sa/ActiveTheme.h"
 #include "games/sa/PauseBackdrop.h"
 #include "games/sa/map/MapBaking.h"
 
@@ -23,13 +24,6 @@ namespace parallax::sa::pause_menu
         using render::TextAlign;
 
         constexpr Color kWhite = render::colors::kWhite;
-        // The panel: the settings screen's gradient, darker so white text stays readable, and slightly
-        // transparent towards the right so the game shows through.
-        constexpr Color kPanelTopLeft = Color::FromHex(0x4F6C49);
-        constexpr Color kPanelTopRight = Color::FromHex(0x5E7E57).WithAlpha(236);
-        constexpr Color kPanelBottomRight = Color::FromHex(0x33502F).WithAlpha(236);
-        constexpr Color kPanelBottomLeft = Color::FromHex(0x263D26);
-
         // Layout in virtual units (1920x1080 reference), after GTA 6's proportions.
         constexpr float kPanelWidth = 544.0f;
         constexpr float kPanelMargin = 32.0f;
@@ -75,13 +69,14 @@ namespace parallax::sa::pause_menu
     void Draw(Painter& painter, const View& view)
     {
         const float open = EaseOut(view.open);
+        const auto palette = theme::Current();
         pause_backdrop::Draw(painter, open);
 
         const float bottom = painter.GetCanvas().Height();
         const float x = -kSlideDistance * (1.0f - open);
         const auto faded = [open](Color color) { return color.Faded(open); };
-        painter.FillRect({x, 0.0f, x + kPanelWidth, bottom}, faded(kPanelTopLeft), faded(kPanelTopRight),
-                         faded(kPanelBottomRight), faded(kPanelBottomLeft));
+        painter.FillRect({x, 0.0f, x + kPanelWidth, bottom}, faded(palette.panelTL), faded(palette.panelTR),
+                         faded(palette.panelBR), faded(palette.panelBL));
 
         if (view.heading)
         {
@@ -108,7 +103,7 @@ namespace parallax::sa::pause_menu
             const RowView& row = view.rows[i];
             const Rect area = rowArea(static_cast<float>(i));
             const bool selected = static_cast<int>(i) == view.selected;
-            const Color ink = (selected ? widgets::kInk : kWhite).Faded(open);
+            const Color ink = (selected ? palette.ink : kWhite).Faded(open);
             const float centerY = (area.top + area.bottom) * 0.5f;
 
             float labelLeft = area.left + kLabelAlone;
@@ -139,6 +134,29 @@ namespace parallax::sa::pause_menu
         {
             widgets::DrawProgress(painter, {x + kRowLeft, bottom - kPromptMargin}, kRowRight - kRowLeft, map_baking::kLabel,
                                   *share, open);
+        }
+
+        else
+        {
+            const localization::Text* status = nullptr;
+            using map_baking::Phase;
+            switch (map_baking::CurrentPhase())
+            {
+            case Phase::Waiting: status = &map_baking::kWaiting; break;
+            case Phase::Checking: status = &map_baking::kChecking; break;
+            case Phase::Ready: if (!palette.saSilhouettes) status = &map_baking::kReady; break;
+            case Phase::Unavailable: status = &map_baking::kUnavailable; break;
+            case Phase::LowMemory: status = &map_baking::kLowMemory; break;
+            case Phase::Disabled: status = &map_baking::kDisabled; break;
+            default: break;
+            }
+            if (status)
+            {
+                const Rect area{x + kRowLeft, bottom - kPromptMargin - 40.0f,
+                    x + kRowRight, bottom - kPromptMargin};
+                painter.DrawStringInRect(area, Tr(*status),
+                    {fonts::Text(), 21.0f, kWhite.Faded(open), 0.0f}, TextAlign::Left);
+            }
         }
 
         widgets::DrawPrompts(painter, view.prompts, open, kPromptMargin);

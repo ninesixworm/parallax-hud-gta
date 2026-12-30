@@ -6,6 +6,7 @@
 #include <utility>
 
 #include "core/render/Color.h"
+#include "games/sa/ActiveTheme.h"
 #include "games/sa/Fonts.h"
 #include "core/Module.h"
 #include "core/render/Image.h"
@@ -192,7 +193,7 @@ namespace parallax::sa::widgets
         constexpr float kBottomOffset = 52.0f;
         const float scale = height / (kBottomOffset + bottom->CapHeight(kBottomSize));
         painter.DrawString(topLeft, "GRAND THEFT AUTO", {top, kTopSize * scale, kWhite.Faded(opacity), 0.12f});
-        painter.DrawString({topLeft.x, topLeft.y + kBottomOffset * scale}, "SAN ANDREAS",
+        painter.DrawString({topLeft.x, topLeft.y + kBottomOffset * scale}, theme::Current().title,
                            {bottom, kBottomSize * scale, kWhite.Faded(opacity), 0.02f});
     }
 

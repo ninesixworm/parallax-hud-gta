@@ -14,6 +14,7 @@
 #include "core/render/Image.h"
 #include "core/render/Pixels.h"
 #include "games/sa/FrameCapture.h"
+#include "games/sa/ActiveTheme.h"
 #include "games/sa/Panorama.h"
 #include "games/sa/map/MapScreen.h"
 
@@ -29,9 +30,6 @@ namespace parallax::sa::pause_backdrop
         constexpr int kFrameHeight = 270;
         // A soft Gaussian blur, independent of screen size (24 pixels at 1080p).
         constexpr float kBlurSigma = 24.0f / 1080.0f;
-
-        // A dark green of the same family as the panel. It darkens the frame, more so at the edges.
-        constexpr Color kShade = Color::FromHex(0x16201A);
 
         struct State
         {
@@ -77,6 +75,7 @@ namespace parallax::sa::pause_backdrop
         {
             const float width = painter.GetCanvas().Width();
             const float height = painter.GetCanvas().Height();
+            const Color kShade = theme::Current().shade;
             const Color clear = kShade.WithAlpha(0);
             painter.FillRect({0.0f, 0.0f, width, height}, kShade.WithAlpha(38).Faded(opacity));
             painter.FillVerticalGradient({0.0f, 0.0f, width, height * 0.35f}, kShade.WithAlpha(35).Faded(opacity), clear);
@@ -165,7 +164,7 @@ namespace parallax::sa::pause_backdrop
         progress = std::clamp(progress, 0.0f, 1.0f);
         const render::Rect screen{0.0f, 0.0f, painter.GetCanvas().Width(), painter.GetCanvas().Height()};
         // The game leaves the last picture on the screen while a menu is open, so the first layer covers it all.
-        painter.FillRect(screen, kShade);
+        painter.FillRect(screen, theme::Current().shade);
 
         State& state = Current();
         if (!state.frozen && FrontEndMenuManager.m_bMenuActive && !FrontEndMenuManager.m_bGameNotLoaded)

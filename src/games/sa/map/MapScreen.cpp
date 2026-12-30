@@ -26,6 +26,7 @@
 #include "core/map/Scene.h"
 #include "core/render/Canvas.h"
 #include "core/render/Color.h"
+#include "games/sa/ActiveTheme.h"
 #include "core/render/Painter.h"
 #include "games/sa/Localization.h"
 #include "games/sa/ModSettings.h"
@@ -51,7 +52,6 @@ namespace parallax::sa::map_screen
         constexpr float kFadeInSeconds = 0.18f;
 
         // What the map fades in from: the shade of the pause menu.
-        constexpr render::Color kShade = render::Color::FromHex(0x16201A);
 
         // A function-local static, constructed on first use (see Log.cpp for why).
         State& Current()
@@ -599,7 +599,7 @@ namespace parallax::sa::map_screen
         DrawPointer(painter, view);
 
         const float fade = 1.0f - SecondsBetween(state.openedAt, now) / kFadeInSeconds;
-        painter.FillRect({0.0f, 0.0f, canvas.Width(), canvas.Height()}, kShade.Faded(fade));
+        painter.FillRect({0.0f, 0.0f, canvas.Width(), canvas.Height()}, theme::Current().shade.Faded(fade));
 
 #if defined(DEBUG)
         map_tools::CountFrame(state.motion.Current(), state.renderer,

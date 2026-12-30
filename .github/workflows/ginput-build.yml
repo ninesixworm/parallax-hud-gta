@@ -17,5 +17,5 @@ jobs:
       - uses: actions/upload-artifact@v7
         with:
           name: ParallaxHUD-GInput-Performance
-          path: dist/ParallaxHUD_GInput_Performance_v0.2.1-beta4.4.0.zip
+          path: dist/ParallaxHUD_GInput_Performance_v0.2.1-beta4.4.1.zip
           if-no-files-found: error

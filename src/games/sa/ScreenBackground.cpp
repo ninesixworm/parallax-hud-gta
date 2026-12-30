@@ -8,17 +8,13 @@
 #include "core/render/Canvas.h"
 #include "core/render/Color.h"
 #include "core/render/Image.h"
+#include "games/sa/ActiveTheme.h"
 
 namespace parallax::sa::screen_background
 {
     namespace
     {
         using render::Color;
-
-        // The greens of San Andreas' artwork, where a pale sky meets a deeper ground; both are a little darker
-        // here, so white text stays readable.
-        constexpr Color kGreenDark = Color::FromHex(0x3A6138);
-        constexpr Color kGreenLight = Color::FromHex(0xA3BF8A);
 
         // A function-local static, constructed on first use (see Log.cpp for why).
         std::unique_ptr<render::Image>& Silhouettes()
@@ -47,11 +43,12 @@ namespace parallax::sa::screen_background
         const render::Canvas& canvas = painter.GetCanvas();
         // Light at the top, most of all on the right, and dark at the bottom. The gradient is linear across
         // the screen, so the four corners describe it exactly.
-        const auto at = [opacity](float t) { return render::Mix(kGreenDark, kGreenLight, t).Faded(opacity); };
+        const auto palette = theme::Current();
+        const auto at = [opacity, &palette](float t) { return render::Mix(palette.backgroundDark, palette.backgroundLight, t).Faded(opacity); };
         painter.FillRect({0.0f, 0.0f, canvas.Width(), canvas.Height()}, at(0.65f), at(1.0f), at(0.35f), at(0.0f));
 
         // The silhouettes sit in the bottom-right corner at their own size, whatever the screen's shape.
-        if (const render::Image* image = Silhouettes().get())
+        if (const render::Image* image = Silhouettes().get(); image && palette.saSilhouettes)
         {
             const float width = static_cast<float>(image->Width());
             const float height = static_cast<float>(image->Height());

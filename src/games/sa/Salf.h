@@ -12,11 +12,10 @@
 #include <filesystem>
 #include <optional>
 #include "core/files/Level.h"
+#include "games/sa/Campaign.h"
 
 namespace parallax::sa::salf
 {
-    enum class Campaign { Unknown = -1, SanAndreas = 0, LibertyCity = 1, ViceCity = 2 };
-
     inline HMODULE Module() { return GetModuleHandleW(L"SALF.asi"); }
     inline bool Present() { return Module() != nullptr; }
 

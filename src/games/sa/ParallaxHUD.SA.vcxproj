@@ -246,6 +246,9 @@
     <ClInclude Include="Brightness.h" />
     <ClInclude Include="ControlsTab.h" />
     <ClInclude Include="Controller.h" />
+    <ClInclude Include="Campaign.h" />
+    <ClInclude Include="CampaignTheme.h" />
+    <ClInclude Include="ActiveTheme.h" />
     <ClInclude Include="Salf.h" />
     <ClInclude Include="ControllerState.h" />
     <ClInclude Include="Fonts.h" />

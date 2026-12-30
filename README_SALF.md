@@ -1,4 +1,4 @@
-# SALF campaign integration — 0.2.1-ginput.4.4.0 preview
+# SALF campaign integration — 0.2.1-ginput.4.4.1
 
 This update is for the existing ParallaxHUD GInput fork, running in **San Andreas 1.0 US** with optional SALF. It is not a standalone Vice City / GTA III ASI.
 
@@ -14,15 +14,9 @@ The cross-title selector is currently SALF's native UI, not a restyled ParallaxH
 
 ## Experimental 3D guest map
 
-First test saving and loading with **guest maps disabled** (the default). Back up your saves before testing.
+Guest maps are now enabled automatically, without any marker file. The previous `salf-guest-maps.enabled` is ignored. Only the campaign actually loaded is prepared. The pause menu shows cache checking, preparation progress, or a failure message, and uses the active campaign’s title and colors: San Andreas green, GTA III steel blue, and Vice City sunset pink with turquoise accents. The blurred world backdrop and controller support are preserved. SALF's native save/load pages are still native.
 
-To explicitly opt into the experimental guest baker, close the game and create an empty file named `salf-guest-maps.enabled` beside `map-scene.bin` in ParallaxHUD's asset directory (the `ParallaxHUD` folder next to the ASI). Do not put it next to SALF.asi. Remove this flag to disable the preview.
-
-For the default Mod Loader installation on Rian's Linux setup:
-
-```bash
-touch "$HOME/Documents/GTASA/modloader/ParallaxHUD/ParallaxHUD/salf-guest-maps.enabled"
-```
+For troubleshooting, you can opt out by creating the empty file `salf-guest-maps.disabled` in the ParallaxHUD asset folder beside its map-scene caches. With an ASI loader installation under `scripts`, this normally is `scripts/ParallaxHUD/salf-guest-maps.disabled` relative to the game. Remove the file to enable guest maps again. Restart the game after changing this setting.
 
 Load the desired campaign. Initial preparation is asynchronous. Its map is kept on disk:
 - `map-scene.bin` — San Andreas (existing cache name)
@@ -37,13 +31,13 @@ Guest terrain/building and road styling uses the existing SA baker heuristics. V
 
 ## Verification checklist
 
-1. Start SALF with the flag absent; confirm the startup menu exposes all campaigns.
+1. Start SALF with any installed campaigns; confirm its native startup menu works.
 2. In each campaign pause with the controller, select Game > Load Game, and cycle titles. Confirm slots belong to the selected campaign; do not overwrite a valuable save as a test.
 3. Confirm a save point uses the corresponding native SALF page.
 4. Confirm SA's existing 3D map is unchanged, including reopening and GInput scheme selection.
-5. If the above pass, enable the guest preview, load III, wait for completion, open its map, then switch to VC and repeat. Verify a second visit reuses the correct cache.
-6. If a crash, malformed map or heavy stutter occurs, disable the preview and send `ParallaxHUD.log` and the SALF version. The stock map is the intended fallback. Do not share saves unless specifically required.
+5. Load III and pause; check the blue menu and III title, wait for preparation, open the map, then switch to VC and repeat (pink menu and Vice City title). Verify a second visit reuses the correct cache. No enable file is needed.
+6. If a crash, malformed map or heavy stutter occurs, use the opt-out marker and send `ParallaxHUD.log` and the SALF version. The stock map is the intended fallback. Do not share saves unless specifically required.
 
 ## Checks performed before delivery
 
-Portable tests: all 17 file-reader tests (228 assertions) passed; syntax-only compilation of Baker.cpp and World.cpp succeeded under GCC 14/C++23. Windows ASI build and game runtime have not been tested in this environment; the included GitHub build runner compiles the actual Win32 package.
+Portable tests cover the legacy file readers and the three campaign palette definitions; Windows-specific behavior requires the GitHub build and game test. Windows ASI build and game runtime have not been tested in this environment; the included GitHub build runner compiles the actual Win32 package.

@@ -18,6 +18,7 @@
 #include "core/Log.h"
 #include "core/render/Canvas.h"
 #include "core/render/Color.h"
+#include "games/sa/ActiveTheme.h"
 #include "core/render/Painter.h"
 #include "games/sa/ControlsTab.h"
 #include "games/sa/Fonts.h"
@@ -52,12 +53,6 @@ namespace parallax::sa::settings_screen
         // --- Look ---------------------------------------------------------------------------------
 
         constexpr Color kWhite = render::colors::kWhite;
-        // Text on white: the selected row and the active tab.
-        constexpr Color kInk = Color::FromHex(0x16201A);
-        // The tabs that aren't open.
-        constexpr Color kTabFill = Color::FromHex(0x3F663C);
-        constexpr Color kSliderFill = Color::FromHex(0x9FD36E);
-        constexpr Color kNote = Color::FromHex(0xD9F2B5);
         constexpr std::uint8_t kDimmedAlpha = 110;
 
         constexpr float kFadeInMs = 150.0f;
@@ -240,10 +235,10 @@ namespace parallax::sa::settings_screen
             for (int i = 0; i < static_cast<int>(tabs.size()); ++i)
             {
                 const bool active = i == Current().tab;
-                const TextStyle style{fonts::Heading(), kTabTextSize, (active ? kInk : kWhite).Faded(opacity), 0.04f};
+                const TextStyle style{fonts::Heading(), kTabTextSize, (active ? theme::Current().ink : kWhite).Faded(opacity), 0.04f};
                 const std::string_view title = Tr(tabs[i].title);
                 const float width = painter.MeasureString(title, style) + kTabPadding * 2.0f;
-                const Color fill = active ? kWhite : kTabFill;
+                const Color fill = active ? kWhite : theme::Current().tab;
                 painter.FillQuad({x + kTabSlant, kTabTop}, {x + width + kTabSlant, kTabTop},
                                  {x + width, kTabTop + kTabHeight}, {x, kTabTop + kTabHeight}, fill.Faded(opacity));
                 painter.DrawStringInRect({x + kTabSlant * 0.5f, kTabTop, x + width + kTabSlant * 0.5f, kTabTop + kTabHeight},
@@ -275,7 +270,7 @@ namespace parallax::sa::settings_screen
                 {
                     const float filled = kSliderWidth * static_cast<float>(step) / game_settings::kSliderSteps;
                     painter.FillRoundedRect({track.left, track.top, track.left + filled, track.bottom},
-                                            kSliderHeight * 0.5f, kSliderFill.WithAlpha(ink.a));
+                                            kSliderHeight * 0.5f, theme::Current().slider.WithAlpha(ink.a));
                 }
                 break;
             }
@@ -334,7 +329,7 @@ namespace parallax::sa::settings_screen
                                                    kWhite.WithAlpha(0));
                 }
 
-                Color ink = selected ? kInk : kWhite;
+                Color ink = selected ? theme::Current().ink : kWhite;
                 if (!available)
                 {
                     ink = ink.WithAlpha(kDimmedAlpha);
@@ -383,7 +378,7 @@ namespace parallax::sa::settings_screen
             if (!option.note.english.empty())
             {
                 widgets::DrawParagraph(painter, {left, y + 16.0f}, width, Tr(option.note),
-                                       {fonts::TextMedium(), kDescriptionSize, kNote.Faded(opacity), 0.0f},
+                                       {fonts::TextMedium(), kDescriptionSize, theme::Current().note.Faded(opacity), 0.0f},
                                        kDescriptionLineHeight);
             }
         }

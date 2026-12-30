@@ -38,8 +38,7 @@ namespace parallax::sa::map_baking
             files::LevelSource source;
             std::atomic<bool> done = false;
             std::atomic<bool> stop = false;
-            std::atomic<bool> isRunning = false;
-            std::atomic<bool> isReady = false;
+            std::atomic<Phase> phase = Phase::Checking;
             bake::Progress progress;
         };
 
@@ -49,6 +48,13 @@ namespace parallax::sa::map_baking
         {
             static auto& state = *new std::unique_ptr<State>;
             return state;
+        }
+
+        // Only accessed on the game thread, including the pause menu.
+        Phase& NoJobPhase()
+        {
+            static Phase phase = Phase::Idle;
+            return phase;
         }
 
         fs::path Target(salf::Campaign title)
@@ -144,11 +150,13 @@ namespace parallax::sa::map_baking
             if (attempts.AreTooMany())
             {
                 log::Error("Map: the stock map stays, because making the 3D map ended the game several times. Delete "
-                           "map-scene.attempts beside the mod's files to try again");
+                           "{} to try again", log::ToUtf8(attemptsPath));
+                state.phase = Phase::Unavailable;
                 return;
             }
             if (!HasRoom())
             {
+                state.phase = Phase::LowMemory;
                 return;
             }
 
@@ -158,7 +166,7 @@ namespace parallax::sa::map_baking
             unfinished += ".part";
             std::error_code error;
             attempts.Begin();
-            state.isRunning = true;
+            state.phase = Phase::Baking;
             try
             {
                 {
@@ -173,22 +181,24 @@ namespace parallax::sa::map_baking
                 // The map finds either the whole file or none.
                 if (!MoveFileExW(unfinished.c_str(), target.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
                     throw std::runtime_error("could not publish the finished map cache");
-                state.isReady = true;
+                state.phase = Phase::Ready;
                 log::Info("Map: the 3D map is ready");
             }
             catch (const bake::Stopped&)
             {
-                log::Info("Map: the game ends before the 3D map is ready. The next start begins again");
+                state.phase = Phase::Idle;
+                log::Info("Map: preparation cancelled during exit or campaign switch; it will restart on the next visit");
             }
             catch (const std::bad_alloc&)
             {
+                state.phase = Phase::LowMemory;
                 log::Error("Map: the stock map stays, because the memory of the game is full");
             }
             catch (const std::exception& reason)
             {
+                state.phase = Phase::Unavailable;
                 log::Error("Map: the stock map stays, because the 3D map can't be made: {}", reason.what());
             }
-            state.isRunning = false;
             fs::remove(unfinished, error);
             attempts.End();
         }
@@ -200,10 +210,17 @@ namespace parallax::sa::map_baking
             {
                 const auto& game = state.source;
                 const auto& target = state.target;
+                log::Info("Map: campaign {}, source {}, data {}, archive {}, cache {}",
+                    static_cast<int>(state.title), log::ToUtf8(game.root), log::ToUtf8(game.root / game.mainData),
+                    log::ToUtf8(game.root / game.archive), log::ToUtf8(target));
+                if (!fs::is_regular_file(game.root / game.mainData))
+                    throw std::runtime_error("campaign data file missing: " + log::ToUtf8(game.root / game.mainData));
+                if (!fs::is_regular_file(game.root / game.archive))
+                    throw std::runtime_error("campaign model archive missing: " + log::ToUtf8(game.root / game.archive));
                 const std::uint64_t source = baker::SourceOf(game);
                 if (IsUpToDate(target, source))
                 {
-                    state.isReady = true;
+                    state.phase = Phase::Ready;
                     log::Info("Map: reusing {}", log::ToUtf8(target));
                     return;
                 }
@@ -211,6 +228,7 @@ namespace parallax::sa::map_baking
             }
             catch (const std::exception& reason)
             {
+                state.phase = Phase::Unavailable;
                 log::Error("Map: the stock map stays: {}", reason.what());
             }
         }
@@ -236,6 +254,8 @@ namespace parallax::sa::map_baking
             if (last != title)
             {
                 last = title;
+                attempted = salf::Campaign::Unknown;
+                NoJobPhase() = Phase::Idle;
                 if (salf::Present()) log::Info("SALF: detected campaign {} (-1 unknown, 0 SA, 1 III, 2 VC)", static_cast<int>(title));
             }
             if (job && (job->title != title || job->stop))
@@ -246,8 +266,8 @@ namespace parallax::sa::map_baking
                 job.reset();
                 attempted = salf::Campaign::Unknown;
             }
-            // Keep guest maps opt-in until they have been tested with full installed data.
-            // This flag is checked once per title, not on every frame.
+            // Prepare only the currently loaded campaign; never bake all three at once.
+            // A legacy ".enabled" file is no longer required.
             if (job) return;
             if (title == salf::Campaign::Unknown) { attempted = title; return; }
             if (attempted == title) return;
@@ -255,13 +275,19 @@ namespace parallax::sa::map_baking
             try
             {
                 if (title != salf::Campaign::SanAndreas &&
-                    !fs::exists(AssetDirectory() / "salf-guest-maps.enabled"))
+                    fs::exists(AssetDirectory() / "salf-guest-maps.disabled"))
                 {
-                    log::Info("SALF: guest map preview disabled; using native map");
+                    NoJobPhase() = Phase::Disabled;
+                    log::Info("SALF: guest map disabled by explicit opt-out; using native map");
                     return;
                 }
                 auto source = salf::Source(title, GameDirectory());
-                if (!source) return;
+                if (!source)
+                {
+                    NoJobPhase() = Phase::Unavailable;
+                    log::Warning("SALF: no campaign source directory; using native map");
+                    return;
+                }
                 job = std::make_unique<State>();
                 job->title = title;
                 job->target = Target(title);
@@ -272,6 +298,7 @@ namespace parallax::sa::map_baking
             catch (const std::exception& reason)
             {
                 job.reset();
+                NoJobPhase() = Phase::Unavailable;
                 log::Error("Map: the stock map stays: {}", reason.what());
             }
         };
@@ -282,15 +309,25 @@ namespace parallax::sa::map_baking
     {
         const auto& job = Current();
         const auto title = salf::Active();
-        if (job && job->title == title && !job->stop && job->isReady)
+        if (job && job->title == title && !job->stop && job->phase == Phase::Ready)
             return job->target;
         return std::nullopt;
+    }
+
+    Phase CurrentPhase()
+    {
+        const auto& job = Current();
+        const auto title = salf::Active();
+        if (title == salf::Campaign::Unknown) return Phase::Idle;
+        if (!job) return NoJobPhase();
+        if (job->title != title || job->stop) return Phase::Waiting;
+        return job->phase.load();
     }
 
     std::optional<float> Progress()
     {
         const auto& job = Current();
-        if (job && job->title == salf::Active() && !job->stop && job->isRunning)
+        if (job && job->title == salf::Active() && !job->stop && job->phase == Phase::Baking)
             return job->progress.Now();
         return std::nullopt;
     }
