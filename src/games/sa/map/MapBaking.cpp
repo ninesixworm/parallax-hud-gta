@@ -10,6 +10,8 @@
 #include <exception>
 #include <fstream>
 #include <new>
+#include <memory>
+#include "games/sa/Salf.h"
 #include <stdexcept>
 #include <system_error>
 #include <thread>
@@ -31,22 +33,32 @@ namespace parallax::sa::map_baking
         struct State
         {
             std::thread thread;
+            salf::Campaign title = salf::Campaign::Unknown;
+            fs::path target;
+            files::LevelSource source;
+            std::atomic<bool> done = false;
             std::atomic<bool> stop = false;
             std::atomic<bool> isRunning = false;
             std::atomic<bool> isReady = false;
             bake::Progress progress;
         };
 
-        State& Current()
+        // Job ownership belongs to the game thread. A cancelled job is joined only
+        // after its worker has exited; switching cities never waits for a bake.
+        std::unique_ptr<State>& Current()
         {
-            // Never destroyed: if the game ends without a word, its threads are gone before the mod is.
-            static State& state = *new State;
+            static auto& state = *new std::unique_ptr<State>;
             return state;
         }
 
-        fs::path Target()
+        fs::path Target(salf::Campaign title)
         {
-            return AssetDirectory() / "map-scene.bin";
+            switch (title)
+            {
+            case salf::Campaign::LibertyCity: return AssetDirectory() / "map-scene-iii.bin";
+            case salf::Campaign::ViceCity: return AssetDirectory() / "map-scene-vc.bin";
+            default: return AssetDirectory() / "map-scene.bin";
+            }
         }
 
         // The folder of the game, wherever it was started from.
@@ -124,9 +136,11 @@ namespace parallax::sa::map_baking
             int count_ = 0;
         };
 
-        void Bake(State& state, const fs::path& game, const fs::path& target, std::uint64_t source)
+        void Bake(State& state, const files::LevelSource& game, const fs::path& target, std::uint64_t source)
         {
-            const Attempts attempts(target.parent_path() / "map-scene.attempts", source);
+            auto attemptsPath = target;
+            attemptsPath.replace_extension(".attempts");
+            const Attempts attempts(attemptsPath, source);
             if (attempts.AreTooMany())
             {
                 log::Error("Map: the stock map stays, because making the 3D map ended the game several times. Delete "
@@ -139,7 +153,7 @@ namespace parallax::sa::map_baking
             }
 
             const bake::Workers workers(bake::Workers::SensibleCount(), &state.stop);
-            log::Info("Map: making the 3D map from the files in {}, with {} threads", log::ToUtf8(game), workers.Count());
+            log::Info("Map: making the 3D map from the files in {}, with {} threads", log::ToUtf8(game.root), workers.Count());
             fs::path unfinished = target;
             unfinished += ".part";
             std::error_code error;
@@ -154,9 +168,11 @@ namespace parallax::sa::map_baking
                         throw std::runtime_error("no file can be written into " + log::ToUtf8(target.parent_path()));
                     }
                     baker::BakeMap(game, workers, state.progress, file);
+                    workers.ThrowIfStopped();
                 }
                 // The map finds either the whole file or none.
-                fs::rename(unfinished, target);
+                if (!MoveFileExW(unfinished.c_str(), target.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
+                    throw std::runtime_error("could not publish the finished map cache");
                 state.isReady = true;
                 log::Info("Map: the 3D map is ready");
             }
@@ -182,12 +198,13 @@ namespace parallax::sa::map_baking
             SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
             try
             {
-                const fs::path game = GameDirectory();
-                const fs::path target = Target();
+                const auto& game = state.source;
+                const auto& target = state.target;
                 const std::uint64_t source = baker::SourceOf(game);
                 if (IsUpToDate(target, source))
                 {
                     state.isReady = true;
+                    log::Info("Map: reusing {}", log::ToUtf8(target));
                     return;
                 }
                 Bake(state, game, target, source);
@@ -200,34 +217,62 @@ namespace parallax::sa::map_baking
 
         void Stop()
         {
-            State& state = Current();
-            state.stop = true;
-            if (state.thread.joinable())
-            {
-                state.thread.join();
-            }
+            auto& job = Current();
+            if (!job) return;
+            job->stop = true;
+            if (job->thread.joinable()) job->thread.join();
+            job.reset();
         }
     }
 
     void Install()
     {
-        // The game has loaded its world by the first frame, so both don't read the disk at the same time.
         plugin::Events::gameProcessEvent += []
         {
-            static bool isStarted = false;
-            if (isStarted)
+            static auto attempted = salf::Campaign::Unknown;
+            auto& job = Current();
+            const auto title = salf::Active();
+            static auto last = static_cast<salf::Campaign>(-2);
+            if (last != title)
             {
-                return;
+                last = title;
+                if (salf::Present()) log::Info("SALF: detected campaign {} (-1 unknown, 0 SA, 1 III, 2 VC)", static_cast<int>(title));
             }
-            isStarted = true;
-            State& state = Current();
+            if (job && (job->title != title || job->stop))
+            {
+                job->stop = true;
+                if (!job->done) return;
+                if (job->thread.joinable()) job->thread.join();
+                job.reset();
+                attempted = salf::Campaign::Unknown;
+            }
+            // Keep guest maps opt-in until they have been tested with full installed data.
+            // This flag is checked once per title, not on every frame.
+            if (job) return;
+            if (title == salf::Campaign::Unknown) { attempted = title; return; }
+            if (attempted == title) return;
+            attempted = title;
             try
             {
-                state.thread = std::thread([&state] { Run(state); });
+                if (title != salf::Campaign::SanAndreas &&
+                    !fs::exists(AssetDirectory() / "salf-guest-maps.enabled"))
+                {
+                    log::Info("SALF: guest map preview disabled; using native map");
+                    return;
+                }
+                auto source = salf::Source(title, GameDirectory());
+                if (!source) return;
+                job = std::make_unique<State>();
+                job->title = title;
+                job->target = Target(title);
+                job->source = std::move(*source);
+                State* state = job.get();
+                state->thread = std::thread([state] { Run(*state); state->done = true; });
             }
-            catch (const std::system_error& reason)
+            catch (const std::exception& reason)
             {
-                log::Error("Map: the stock map stays, because no thread can be started: {}", reason.what());
+                job.reset();
+                log::Error("Map: the stock map stays: {}", reason.what());
             }
         };
         plugin::Events::shutdownRwEvent += [] { Stop(); };
@@ -235,12 +280,18 @@ namespace parallax::sa::map_baking
 
     std::optional<fs::path> SceneFile()
     {
-        return Current().isReady ? std::optional(Target()) : std::nullopt;
+        const auto& job = Current();
+        const auto title = salf::Active();
+        if (job && job->title == title && !job->stop && job->isReady)
+            return job->target;
+        return std::nullopt;
     }
 
     std::optional<float> Progress()
     {
-        const State& state = Current();
-        return state.isRunning ? std::optional(state.progress.Now()) : std::nullopt;
+        const auto& job = Current();
+        if (job && job->title == salf::Active() && !job->stop && job->isRunning)
+            return job->progress.Now();
+        return std::nullopt;
     }
 }

@@ -1,7 +1,6 @@
 // The archives of the game (.img): thousands of models, textures and other files in one.
 //
-// Only version 2 of the format is read, the one of San Andreas: a list of names and places at the start,
-// then the files themselves in blocks of 2048 bytes.
+// VER2 archives and legacy IMG/DIR pairs, both using 2048-byte blocks.
 
 #pragma once
 
@@ -43,6 +42,7 @@ namespace parallax::files
 
     private:
         std::filesystem::path path_;
+        std::uintmax_t fileSize_ = 0;
         std::vector<Entry> entries_;
         std::unordered_map<std::string, std::size_t> byName_;
         mutable std::mutex mutex_;

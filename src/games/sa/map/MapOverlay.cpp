@@ -79,7 +79,7 @@ namespace parallax::sa
         }
     }
 
-    void MapOverlay::Read(const Districts& districts, const map::HeightGrid& ground, const Fog& fog, bool showTerritories)
+    void MapOverlay::Read(const Districts& districts, const map::HeightGrid& ground, const Fog& fog, bool showTerritories, bool readTerritories)
     {
         districts_ = &districts;
         ground_ = &ground;
@@ -88,7 +88,7 @@ namespace parallax::sa
         borderCache_.clear();
         border_.clear();
         route_.clear();
-        territories_ = ReadTerritories();
+        territories_ = readTerritories ? ReadTerritories() : std::vector<Territory>{};
         showTerritories_ = showTerritories;
         peaceful_ = Outline(false);
         attacked_ = Outline(true);

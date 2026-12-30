@@ -246,6 +246,7 @@
     <ClInclude Include="Brightness.h" />
     <ClInclude Include="ControlsTab.h" />
     <ClInclude Include="Controller.h" />
+    <ClInclude Include="Salf.h" />
     <ClInclude Include="ControllerState.h" />
     <ClInclude Include="Fonts.h" />
     <ClInclude Include="FrameCapture.h" />

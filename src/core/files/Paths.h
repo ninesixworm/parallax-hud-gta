@@ -59,4 +59,5 @@ namespace parallax::files
     };
 
     std::vector<WaterShape> ReadWater(std::string_view text);
+    std::vector<WaterShape> ReadLegacyWater(std::string_view text);
 }

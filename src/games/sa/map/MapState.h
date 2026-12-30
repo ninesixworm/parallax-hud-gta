@@ -4,6 +4,7 @@
 #pragma once
 
 #include <chrono>
+#include <filesystem>
 #include <optional>
 #include <vector>
 
@@ -38,8 +39,10 @@ namespace parallax::sa::map_screen
     struct State
     {
         std::optional<map::Scene> scene;
+        std::optional<std::filesystem::path> sceneFile;
         bool failed = false; // the scene file is there but can't be used
         bool open = false;
+        bool guest = false;
         map::Renderer renderer;
         MapOverlay overlay;
         map::CameraMotion motion;

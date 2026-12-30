@@ -34,12 +34,14 @@ namespace parallax::sa::baker
 
         Vec3 operator()(const Vec3& point) const
         {
-            return Vec3{Dot(rows_[0], point), Dot(rows_[1], point), Dot(rows_[2], point)} + offset_;
+            const Vec3 scaled{point.x * scale_.x, point.y * scale_.y, point.z * scale_.z};
+            return Vec3{Dot(rows_[0], scaled), Dot(rows_[1], scaled), Dot(rows_[2], scaled)} + offset_;
         }
 
     private:
         Vec3 rows_[3];
         Vec3 offset_;
+        Vec3 scale_;
     };
 
     struct WorldTexture

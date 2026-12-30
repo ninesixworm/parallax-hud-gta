@@ -348,4 +348,22 @@ namespace parallax::files
         });
         return shapes;
     }
+    std::vector<WaterShape> ReadLegacyWater(std::string_view text)
+    {
+        std::vector<WaterShape> shapes;
+        std::vector<std::string_view> fields;
+        ForEachLine(text, [&](std::string_view line)
+        {
+            line = line.substr(0, line.find(';'));
+            SplitFields(line, fields);
+            if (fields.size() != 5) return;
+            const Row row(fields);
+            const float z = row.Number(0), x1 = row.Number(1), y1 = row.Number(2);
+            const float x2 = row.Number(3), y2 = row.Number(4);
+            if (x1 < x2 && y1 < y2)
+                shapes.push_back({{{x1,y1,z},{x2,y1,z},{x2,y2,z},{x1,y2,z}}});
+        });
+        return shapes;
+    }
+
 }

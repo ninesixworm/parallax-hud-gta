@@ -1,4 +1,5 @@
 #include "games/sa/StartupLoad.h"
+#include "games/sa/Salf.h"
 
 #include <plugin.h>
 #include <safetyhook.hpp>
@@ -171,6 +172,12 @@ namespace parallax::sa::startup
             if (gDecision != Decision::Pending)
             {
                 return gDecision;
+            }
+
+            if (salf::Present())
+            {
+                log::Info("SALF detected: preserving native campaign startup and save pages");
+                return gDecision = Decision::StockMenu;
             }
 
             // Holding Ctrl at startup keeps the stock start menu, for testing and as an escape hatch.

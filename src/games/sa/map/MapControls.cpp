@@ -96,7 +96,7 @@ namespace parallax::sa::map_screen
         // Sets the waypoint at the mark or the place under the ring, or removes the one that the ring is on.
         void ToggleWaypoint(State& state)
         {
-            if (game_info::MarksHidden())
+            if (state.guest || game_info::MarksHidden())
             {
                 return;
             }

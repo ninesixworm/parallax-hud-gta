@@ -19,7 +19,7 @@ namespace parallax::sa
     {
     public:
         // Call when the map opens. The districts, the ground and the fog have to stay where they are until the next call.
-        void Read(const Districts& districts, const map::HeightGrid& ground, const Fog& fog, bool showTerritories);
+        void Read(const Districts& districts, const map::HeightGrid& ground, const Fog& fog, bool showTerritories, bool readTerritories = true);
 
         // The territories of the gangs. There are none before the gang wars begin.
         bool HasTerritories() const

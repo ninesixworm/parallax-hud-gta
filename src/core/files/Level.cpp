@@ -15,7 +15,6 @@ namespace parallax::files
 {
     namespace
     {
-        constexpr std::string_view kList = "data/gta.dat";
 
         // Windows finds a file by its name in any case. Slashes work there, and on other systems too.
         std::filesystem::path GamePath(const std::filesystem::path& game, std::string_view name)
@@ -27,15 +26,15 @@ namespace parallax::files
 
         // Calls use(kind, path) for every line of gta.dat, such as IDE DATA\MAPS\LA\LAn.IDE.
         template <typename Use>
-        void ForEachFile(const std::filesystem::path& game, Use&& use)
+        void ForEachFile(const LevelSource& source, Use&& use)
         {
             std::vector<std::string_view> fields;
-            ForEachLine(ReadText(GamePath(game, kList)), [&](std::string_view line)
+            ForEachLine(ReadText(source.root / source.mainData), [&](std::string_view line)
             {
                 SplitFields(line, fields);
                 if (fields.size() >= 2)
                 {
-                    use(Lower(fields[0]), GamePath(game, fields[1]));
+                    use(Lower(fields[0]), GamePath(source.root, fields[1]));
                 }
             });
         }
@@ -111,10 +110,29 @@ namespace parallax::files
 
     std::vector<std::filesystem::path> LevelFiles(const std::filesystem::path& game)
     {
-        std::vector<std::filesystem::path> files{GamePath(game, kList), GamePath(game, "models/gta3.img")};
+        return LevelFiles(LevelSource{game});
+    }
+
+    std::vector<std::filesystem::path> LevelFiles(const LevelSource& source)
+    {
+        std::vector<std::filesystem::path> files{source.root / source.mainData, source.root / source.archive};
+        if (source.layout != GameLayout::SanAndreas)
+        {
+            auto dir = source.root / source.archive;
+            files.push_back(dir.replace_extension(".dir"));
+            files.push_back(source.root / "data/water.dat");
+        }
         try
         {
-            ForEachFile(game, [&files](std::string_view, const std::filesystem::path& path) { files.push_back(path); });
+            ForEachFile(source, [&](std::string_view kind, const std::filesystem::path& path)
+            {
+                files.push_back(path);
+                if (source.layout != GameLayout::SanAndreas && (kind == "img" || kind == "cdimage"))
+                {
+                    auto dir = path;
+                    files.push_back(dir.replace_extension(".dir"));
+                }
+            });
         }
         catch (const FileError&)
         {
@@ -125,9 +143,16 @@ namespace parallax::files
 
     void AddArchives(Archives& archives, const std::filesystem::path& game)
     {
-        archives.Add(GamePath(game, "models/gta3.img"));
-        std::vector<std::filesystem::path> others{GamePath(game, "models/gta_int.img")};
-        ForEachFile(game, [&](std::string_view kind, const std::filesystem::path& path)
+        AddArchives(archives, LevelSource{game});
+    }
+
+    void AddArchives(Archives& archives, const LevelSource& source)
+    {
+        archives.Add(source.root / source.archive);
+        std::vector<std::filesystem::path> others;
+        if (source.layout == GameLayout::SanAndreas)
+            others.push_back(source.root / "models/gta_int.img");
+        ForEachFile(source, [&](std::string_view kind, const std::filesystem::path& path)
         {
             if (kind == "img" || kind == "cdimage")
             {
@@ -182,7 +207,7 @@ namespace parallax::files
         }
     }
 
-    void ReadPlacements(std::string_view text, Level& level)
+    void ReadPlacements(std::string_view text, Level& level, GameLayout layout)
     {
         const int damaged = ForEachRow(text, [&](std::string_view section, const Row& row)
         {
@@ -190,9 +215,17 @@ namespace parallax::files
             {
                 Placement placement;
                 placement.object = row.Integer(0);
-                placement.interior = row.Integer(2);
-                placement.position = {row.Number(3), row.Number(4), row.Number(5)};
-                placement.rotation = {row.Number(6), row.Number(7), row.Number(8), row.Number(9)};
+                const std::size_t pos = layout == GameLayout::LibertyCity ? 2 : 3;
+                placement.interior = pos == 2 ? 0 : row.Integer(2);
+                placement.position = {row.Number(pos), row.Number(pos+1), row.Number(pos+2)};
+                std::size_t rot = pos + 3;
+                if (layout != GameLayout::SanAndreas)
+                {
+                    if (row.Size() != pos + 10) throw FileError("invalid legacy placement");
+                    placement.scale = {row.Number(rot), row.Number(rot+1), row.Number(rot+2)};
+                    rot += 3;
+                }
+                placement.rotation = {row.Number(rot), row.Number(rot+1), row.Number(rot+2), row.Number(rot+3)};
                 level.placements.push_back(placement);
             }
             else if (section == "enex")
@@ -225,8 +258,13 @@ namespace parallax::files
 
     Level ReadLevel(const std::filesystem::path& game, const Archives& archives)
     {
+        return ReadLevel(LevelSource{game}, archives);
+    }
+
+    Level ReadLevel(const LevelSource& source, const Archives& archives)
+    {
         Level level;
-        ForEachFile(game, [&](std::string_view kind, const std::filesystem::path& path)
+        ForEachFile(source, [&](std::string_view kind, const std::filesystem::path& path)
         {
             if (kind != "ide" && kind != "ipl")
             {
@@ -241,14 +279,16 @@ namespace parallax::files
                 }
                 else
                 {
-                    ReadPlacements(text, level);
+                    ReadPlacements(text, level, source.layout);
                 }
             }
             catch (const FileError& error)
             {
+                if (source.layout != GameLayout::SanAndreas) throw;
                 log::Warning("Map: a file of the world is left out. {}", error.what());
             }
         });
+        if (source.layout != GameLayout::SanAndreas) return level;
         // Placement files without "_stream" in their names belong to missions: the game shows them only for a while.
         for (const std::string& name : archives.Names(".ipl"))
         {

@@ -1,0 +1,49 @@
+# SALF campaign integration — 0.2.1-ginput.4.4.0 preview
+
+This update is for the existing ParallaxHUD GInput fork, running in **San Andreas 1.0 US** with optional SALF. It is not a standalone Vice City / GTA III ASI.
+
+## Save and load
+
+- In SALF, enable `SavePages = 1` in its own INI. Start SALF before ParallaxHUD.
+- On launch SALF's own startup menu is retained rather than the ParallaxHUD panoramic startup. This prevents the SA-only Continue parser from choosing the wrong save.
+- In the custom pause menu, **Game** opens the native Game page. Choose New Game / Load Game / Delete Game and use SALF's existing title selector (left/right on its save list).
+- Save points retain SALF's native save pages. The mod doesn't implement or overwrite SALF's save files, or call reverse-engineered saving/loading functions.
+- Without SALF the original ParallaxHUD menus remain.
+
+The cross-title selector is currently SALF's native UI, not a restyled ParallaxHUD save-slot screen.
+
+## Experimental 3D guest map
+
+First test saving and loading with **guest maps disabled** (the default). Back up your saves before testing.
+
+To explicitly opt into the experimental guest baker, close the game and create an empty file named `salf-guest-maps.enabled` beside `map-scene.bin` in ParallaxHUD's asset directory (the `ParallaxHUD` folder next to the ASI). Do not put it next to SALF.asi. Remove this flag to disable the preview.
+
+For the default Mod Loader installation on Rian's Linux setup:
+
+```bash
+touch "$HOME/Documents/GTASA/modloader/ParallaxHUD/ParallaxHUD/salf-guest-maps.enabled"
+```
+
+Load the desired campaign. Initial preparation is asynchronous. Its map is kept on disk:
+- `map-scene.bin` — San Andreas (existing cache name)
+- `map-scene-iii.bin` — Liberty City preview
+- `map-scene-vc.bin` — Vice City preview
+
+Only the current scene is kept resident. A campaign change cancels the old bake, releases its scene and waits for the old worker to finish **without blocking the game thread** before starting another. Opening the map while the cache is unavailable or unsupported falls back to the native map. Do not delete the caches on routine updates. Cache headers are checked against the current inputs.
+
+The preview reads locally installed files only. It supports legacy IMG/DIR directories, combined VER2 archives, standard III and VC DAT/IDE/IPL layouts, placement scales, and rectangle water files. It uses the standard SALF per-title directory and standard `data/gta3.dat` or `data/gta_vc.dat` plus `models/gta3.img`; customized main DAT/archive names are not yet supported. The read-only title/root accessor is restricted to the inspected SALF binary (PE timestamp 2026-12-20 UTC, API v1, size 0x1a0, exact table RVAs); unknown guest builds stay on native maps. The SCM signatures additionally guard against cross-title scene reuse.
+
+Guest terrain/building and road styling uses the existing SA baker heuristics. Visual accuracy, game frame time, guest memory usage, SALF hook ordering and actual save/load switching all still require runtime testing. The guest preview intentionally omits SA-specific POIs, districts, fog, gang territories, GPS routing and waypoint editing; no incorrect SA overlays are substituted. SA retains the original features and resolution settings. Custom map cache building may still consume resources on its first run. No original game geometry, model archives or saves are distributed.
+
+## Verification checklist
+
+1. Start SALF with the flag absent; confirm the startup menu exposes all campaigns.
+2. In each campaign pause with the controller, select Game > Load Game, and cycle titles. Confirm slots belong to the selected campaign; do not overwrite a valuable save as a test.
+3. Confirm a save point uses the corresponding native SALF page.
+4. Confirm SA's existing 3D map is unchanged, including reopening and GInput scheme selection.
+5. If the above pass, enable the guest preview, load III, wait for completion, open its map, then switch to VC and repeat. Verify a second visit reuses the correct cache.
+6. If a crash, malformed map or heavy stutter occurs, disable the preview and send `ParallaxHUD.log` and the SALF version. The stock map is the intended fallback. Do not share saves unless specifically required.
+
+## Checks performed before delivery
+
+Portable tests: all 17 file-reader tests (228 assertions) passed; syntax-only compilation of Baker.cpp and World.cpp succeeded under GCC 14/C++23. Windows ASI build and game runtime have not been tested in this environment; the included GitHub build runner compiles the actual Win32 package.

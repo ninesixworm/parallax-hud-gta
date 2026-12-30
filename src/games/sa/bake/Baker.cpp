@@ -126,9 +126,20 @@ namespace parallax::sa::baker
 
     std::uint64_t SourceOf(const std::filesystem::path& game)
     {
+        return SourceOf(files::LevelSource{game});
+    }
+
+    std::uint64_t SourceOf(const files::LevelSource& source)
+    {
         Hash hash;
         hash.Add(kBakerVersion);
-        for (const std::filesystem::path& file : files::LevelFiles(game))
+        if (source.layout != files::GameLayout::SanAndreas)
+        {
+            hash.Add(0x53414c460001ull);
+            hash.Add(static_cast<unsigned>(source.layout));
+            for (const auto ch : source.root.native()) hash.Add(static_cast<std::uint64_t>(ch));
+        }
+        for (const std::filesystem::path& file : files::LevelFiles(source))
         {
             std::error_code error;
             const std::uintmax_t size = std::filesystem::file_size(file, error);
@@ -142,16 +153,25 @@ namespace parallax::sa::baker
     void BakeMap(const std::filesystem::path& game, const bake::Workers& workers, bake::Progress& progress,
                  std::ostream& file)
     {
+        BakeMap(files::LevelSource{game}, workers, progress, file);
+    }
+
+    void BakeMap(const files::LevelSource& source, const bake::Workers& workers, bake::Progress& progress,
+                 std::ostream& file)
+    {
+        const auto& game = source.root;
+        const bool guest = source.layout != files::GameLayout::SanAndreas;
         // Everything is dropped as soon as nobody needs it: the game has little memory to spare.
         Steps steps(workers, progress);
         steps.Begin("reading the game", 0.03f);
         files::Archives archives;
-        files::AddArchives(archives, game);
-        files::Level level = files::ReadLevel(game, archives);
+        files::AddArchives(archives, source);
+        files::Level level = files::ReadLevel(source, archives);
         World world = LoadWorld(level, archives, workers);
-        const files::RoadNetwork network = files::ReadRoadNetwork(archives);
-        const std::vector<std::vector<Vec3>> tracks = files::ReadTracks(game);
-        const WaterMap water(files::ReadWater(files::ReadText(game / "data" / "water.dat")));
+        const files::RoadNetwork network = guest ? files::RoadNetwork{} : files::ReadRoadNetwork(archives);
+        const std::vector<std::vector<Vec3>> tracks = guest ? std::vector<std::vector<Vec3>>{} : files::ReadTracks(game);
+        const auto waterText = files::ReadText(game / "data" / "water.dat");
+        const WaterMap water(guest ? files::ReadLegacyWater(waterText) : files::ReadWater(waterText));
 
         steps.Begin("the ground", 0.11f);
         Ground ground = FindGround(world, network, tracks, water, workers);
@@ -214,7 +234,7 @@ namespace parallax::sa::baker
         extras.ground = MakeCalmGround(ground);
         extras.surfaceCell = kSurfaceCell;
         extras.surface = MakeSurface(ground, water, workers);
-        extras.source = SourceOf(game);
+        extras.source = SourceOf(source);
         bake::WriteScene(file, scene, extras);
         const std::streamoff end = file.tellp();
         if (!file.flush() || end < 0)

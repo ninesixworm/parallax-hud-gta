@@ -5,6 +5,7 @@
 #define NOMINMAX
 
 #include <plugin.h>
+#include "games/sa/Salf.h"
 #include <CMenuManager.h>
 #include <RenderWare.h>
 #include <extensions/Screen.h>
@@ -86,30 +87,33 @@ namespace parallax::sa::map_screen
         }
 
         // The scene is read when the map opens for the first time and stays in memory.
+        void SyncScene(State& state, const std::optional<std::filesystem::path>& file)
+        {
+            if (state.sceneFile == file) return;
+            if (state.open) Close();
+            state.renderer.ReleaseVideoMemory();
+            state.overlay = {};
+            state.index = {};
+            state.marks = {};
+            state.names = {};
+            state.districts = {};
+            state.fog.Clear();
+            state.scene.reset();
+            state.failed = false;
+            state.sceneFile = file;
+        }
+
         bool HasScene()
         {
             State& state = Current();
-            if (state.scene)
-            {
-                return true;
-            }
+            const auto file = map_baking::SceneFile();
+            SyncScene(state, file);
+            if (state.scene) return true;
             IDirect3DDevice9* device = Device();
-            if (state.failed || !device)
-            {
-                return false;
-            }
-            const std::optional<std::filesystem::path> file = map_baking::SceneFile();
-            if (!file)
-            {
-                log::Info("Map: the 3D map isn't ready, so the stock map opens");
-                return false;
-            }
+            if (!file || state.failed || !device) return false;
             state.scene = map::LoadScene(device, *file);
             state.failed = !state.scene;
-            if (state.scene)
-            {
-                LogVideoCard(device);
-            }
+            if (state.scene) LogVideoCard(device);
             return state.scene.has_value();
         }
 
@@ -172,7 +176,7 @@ namespace parallax::sa::map_screen
             {
                 prompts.push_back({kSelect, "ENTER"});
             }
-            else if (!game_info::MarksHidden())
+            else if (!state.guest && !game_info::MarksHidden())
             {
                 prompts.push_back({state.onWaypoint ? kRemove : kSet, "ENTER"});
             }
@@ -204,7 +208,7 @@ namespace parallax::sa::map_screen
         void FollowWaypoint(State& state)
         {
             const std::optional<game_info::Place> goal =
-                game_info::MarksHidden() ? std::nullopt : game_info::Waypoint();
+                (state.guest || game_info::MarksHidden()) ? std::nullopt : game_info::Waypoint();
             if (goal == state.goal)
             {
                 return;
@@ -359,7 +363,9 @@ namespace parallax::sa::map_screen
         plugin::Events::gameProcessEvent += []
         {
             auto& state = Current();
-            if (!state.scene && !state.failed && map_baking::SceneFile() && Device())
+            const auto file = map_baking::SceneFile();
+            SyncScene(state, file);
+            if (!state.scene && !state.failed && file && Device())
             {
                 log::Info("Map: preloading cached scene");
                 HasScene();
@@ -410,8 +416,9 @@ namespace parallax::sa::map_screen
         state.way = {};
         state.texts.clear();
         const map::HeightGrid& ground = state.scene->heights.surface;
-        state.districts.Read(ground);
-        if (mod_settings::MapFog())
+        const bool guest = state.guest = salf::Active() != salf::Campaign::SanAndreas;
+        if (!guest) state.districts.Read(ground);
+        if (!guest && mod_settings::MapFog())
         {
             state.fog.Read(game_info::MarksHidden() ? std::nullopt : std::optional(map::GroundPoint{player.x, player.y}));
         }
@@ -419,9 +426,12 @@ namespace parallax::sa::map_screen
         {
             state.fog.Clear();
         }
-        state.overlay.Read(state.districts, ground, state.fog, mod_settings::MapTerritories());
-        state.names.Read(state.districts.All(), ground, state.fog);
-        state.marks.Read(ground);
+        state.overlay.Read(state.districts, ground, state.fog, !guest && mod_settings::MapTerritories(), !guest);
+        if (!guest)
+        {
+            state.names.Read(state.districts.All(), ground, state.fog);
+            state.marks.Read(ground);
+        }
         state.index.Fill(state.marks.All(), state.districts, player.x, player.y);
         state.openedAt = state.drawnAt = Clock::now();
         state.frameSeconds = 0.0f;

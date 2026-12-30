@@ -65,12 +65,22 @@ namespace parallax::files
         std::optional<Hours> hours;
     };
 
+    enum class GameLayout { SanAndreas, LibertyCity, ViceCity };
+    struct LevelSource
+    {
+        std::filesystem::path root;
+        GameLayout layout = GameLayout::SanAndreas;
+        std::filesystem::path mainData = "data/gta.dat";
+        std::filesystem::path archive = "models/gta3.img";
+    };
+
     struct Placement
     {
         int object = 0;
         Vec3 position;
         Quaternion rotation;
         int interior = 0;
+        Vec3 scale{1.0f, 1.0f, 1.0f};
     };
 
     // A door that leads the player somewhere else.
@@ -101,7 +111,10 @@ namespace parallax::files
 
     // The parts of ReadLevel, for one file each.
     void ReadDefinitions(std::string_view text, std::string_view group, Level& level);
-    void ReadPlacements(std::string_view text, Level& level);
+    void ReadPlacements(std::string_view text, Level& level, GameLayout layout = GameLayout::SanAndreas);
+    void AddArchives(Archives& archives, const LevelSource& source);
+    std::vector<std::filesystem::path> LevelFiles(const LevelSource& source);
+    Level ReadLevel(const LevelSource& source, const Archives& archives);
     void ReadBinaryPlacements(Bytes data, Level& level);
 
     // The placements that one sees from above at an hour of the day: not inside of houses, not up in the sky, each only

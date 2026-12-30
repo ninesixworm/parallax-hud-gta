@@ -219,7 +219,7 @@ namespace parallax::sa::baker
         }
     }
 
-    Place::Place(const files::Placement& placement) : offset_(placement.position)
+    Place::Place(const files::Placement& placement) : offset_(placement.position), scale_(placement.scale)
     {
         const float x = -placement.rotation.x;
         const float y = -placement.rotation.y;

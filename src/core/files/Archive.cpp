@@ -22,40 +22,55 @@ namespace parallax::files
 
     Archive::Archive(const std::filesystem::path& path) : path_(path), file_(path, std::ios::binary)
     {
-        std::vector<std::byte> header(8);
-        if (!file_.read(reinterpret_cast<char*>(header.data()), static_cast<std::streamsize>(header.size())))
-        {
-            throw FileError(Describe(path, "the file can't be opened"));
-        }
-        ByteReader start(header);
-        if (start.ReadName(4) != "ver2")
-        {
-            throw FileError(Describe(path, "not an archive of San Andreas"));
-        }
-
-        const std::uint32_t count = start.Read<std::uint32_t>();
+        if (!file_) throw FileError(Describe(path, "the file can't be opened"));
         std::error_code error;
-        const std::uintmax_t size = std::filesystem::file_size(path, error);
-        if (error || count > size / kEntrySize)
+        const auto size = fileSize_ = std::filesystem::file_size(path, error);
+        if (error) throw FileError(Describe(path, "the file size can't be read"));
+        std::vector<std::byte> header(8);
+        const bool gotHeader = bool(file_.read(reinterpret_cast<char*>(header.data()), 8));
+        ByteReader start(header);
+        const bool combined = gotHeader && start.ReadName(4) == "ver2";
+        std::vector<std::byte> list;
+        std::size_t count = 0;
+        if (combined)
         {
-            throw FileError(Describe(path, "the list of files is damaged"));
+            count = start.Read<std::uint32_t>();
+            if (size < 8 || count > (size - 8) / kEntrySize)
+                throw FileError(Describe(path, "the list of files is damaged"));
+            list.resize(count * kEntrySize);
+            if (!file_.read(reinterpret_cast<char*>(list.data()), static_cast<std::streamsize>(list.size())))
+                throw FileError(Describe(path, "the list of files ends early"));
         }
-        std::vector<std::byte> list(count * kEntrySize);
-        if (!file_.read(reinterpret_cast<char*>(list.data()), static_cast<std::streamsize>(list.size())))
+        else
         {
-            throw FileError(Describe(path, "the list of files ends early"));
+            auto directory = path;
+            directory.replace_extension(".dir");
+            list = ReadFile(directory);
+            if (list.empty() || list.size() % kEntrySize != 0)
+                throw FileError(Describe(directory, "invalid legacy archive directory"));
+            count = list.size() / kEntrySize;
+            file_.clear();
         }
-
         entries_.reserve(count);
         ByteReader reader(list);
-        for (std::uint32_t i = 0; i < count; ++i)
+        for (std::size_t i = 0; i < count; ++i)
         {
             Entry entry;
             entry.offset = reader.Read<std::uint32_t>();
-            // The size for the streaming of the game, then a second one that is only used by some tools.
-            const auto streaming = reader.Read<std::uint16_t>();
-            const auto other = reader.Read<std::uint16_t>();
-            entry.blocks = streaming != 0 ? streaming : other;
+            if (combined)
+            {
+                const auto streaming = reader.Read<std::uint16_t>();
+                const auto other = reader.Read<std::uint16_t>();
+                entry.blocks = streaming != 0 ? streaming : other;
+            }
+            else
+            {
+                entry.blocks = reader.Read<std::uint32_t>();
+            }
+            if (!combined && (static_cast<std::uint64_t>(entry.offset) * kBlock > size ||
+                static_cast<std::uint64_t>(entry.blocks) * kBlock > size - static_cast<std::uint64_t>(entry.offset) * kBlock ||
+                static_cast<std::uint64_t>(entry.blocks) * kBlock > SIZE_MAX))
+                throw FileError(Describe(path, "archive entry outside file"));
             entry.name = reader.ReadName(kNameLength);
             byName_.try_emplace(entry.name, entries_.size());
             entries_.push_back(std::move(entry));
@@ -70,7 +85,11 @@ namespace parallax::files
 
     std::vector<std::byte> Archive::Read(const Entry& entry) const
     {
-        std::vector<std::byte> data(entry.blocks * kBlock);
+        const auto start = static_cast<std::uint64_t>(entry.offset) * kBlock;
+        const auto length = static_cast<std::uint64_t>(entry.blocks) * kBlock;
+        if (start > fileSize_ || length > fileSize_ - start || length > SIZE_MAX)
+            throw FileError(Describe(path_, "archive entry outside file"));
+        std::vector<std::byte> data(static_cast<std::size_t>(length));
         const std::lock_guard lock(mutex_);
         file_.clear();
         file_.seekg(static_cast<std::streamoff>(entry.offset) * static_cast<std::streamoff>(kBlock));

@@ -10,6 +10,7 @@
 #include <ostream>
 
 #include "core/bake/Progress.h"
+#include "core/files/Level.h"
 #include "core/bake/Workers.h"
 
 namespace parallax::sa::baker
@@ -17,6 +18,8 @@ namespace parallax::sa::baker
     // A number that changes when the map has to be made again: because the game's files are others, or because the mod
     // makes the map in another way now.
     std::uint64_t SourceOf(const std::filesystem::path& game);
+    std::uint64_t SourceOf(const files::LevelSource& source);
+    void BakeMap(const files::LevelSource& source, const bake::Workers& workers, bake::Progress& progress, std::ostream& file);
 
     // Reads the game in this folder and writes the scene file. Throws files::FileError if the game's files can't be used,
     // bake::Stopped, or std::bad_alloc.

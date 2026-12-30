@@ -1,4 +1,5 @@
 #include "games/sa/PauseMenu.h"
+#include "games/sa/Salf.h"
 
 #include <plugin.h>
 #include <safetyhook.hpp>
@@ -214,7 +215,7 @@ namespace parallax::sa::pause_menu
             case MENUPAGE_PAUSE_MENU:
                 return Page::Main;
             case MENUPAGE_NEW_GAME: // New Game, Load Game, Delete Game
-                return Page::Game;
+                return salf::Present() ? std::nullopt : std::optional(Page::Game);
             default:
                 return std::nullopt;
             }
@@ -285,7 +286,7 @@ namespace parallax::sa::pause_menu
         void OpenGamePage(CMenuManager& menu)
         {
             menu.SwitchToNewScreen(MENUPAGE_NEW_GAME);
-            ShowPage(Page::Game, 0);
+            if (!salf::Present()) ShowPage(Page::Game, 0);
         }
 
         void BackToMainPage(CMenuManager& menu)

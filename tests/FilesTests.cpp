@@ -279,3 +279,49 @@ TEST_CASE("water has shapes with three or four corners, and tracks have points")
     REQUIRE(track.size() == 2);
     CHECK(track[0] == Vec3{1.5f, 2.5f, 3.5f});
 }
+
+TEST_CASE("legacy IMG directories are checked and return complete blocks")
+{
+    const test::Folder folder;
+    test::Data data(4096, std::byte{0});
+    data[2048] = std::byte{17};
+    const auto img = folder.Write("legacy.img", data);
+    folder.Write("legacy.dir", test::DataWriter().Add(std::uint32_t{1}).Add(std::uint32_t{1})
+        .AddName("test.dff",24).Get());
+    const Archive archive(img);
+    REQUIRE(archive.Find("TEST.DFF") != nullptr);
+    CHECK(archive.Read(*archive.Find("test.dff"))[0] == std::byte{17});
+    folder.Write("bad.img", data);
+    folder.Write("bad.dir", test::DataWriter().Add(std::uint32_t{2})
+        .Add(std::uint32_t{2}).AddName("bad.dff",24).Get());
+    CHECK_THROWS_AS(Archive(folder.Path() / "bad.img"), FileError);
+}
+
+TEST_CASE("legacy IPL layouts preserve scales and interior IDs")
+{
+    Level iii, vc, sa;
+    ReadPlacements("inst\n1, object, 10, 20, 30, 2, 3, 4, 0, 0, 0, 1\nend\n",
+        iii, GameLayout::LibertyCity);
+    ReadPlacements("inst\n1, object, 5, 10, 20, 30, 2, 3, 4, 0, 0, 0, 1\nend\n",
+        vc, GameLayout::ViceCity);
+    ReadPlacements("inst\n1, object, 0, 10, 20, 30, 0, 0, 0, 1, -1\nend\n", sa);
+    REQUIRE(iii.placements.size() == 1);
+    CHECK(iii.placements[0].position == Vec3{10,20,30});
+    CHECK(iii.placements[0].scale == Vec3{2,3,4});
+    CHECK(iii.placements[0].interior == 0);
+    REQUIRE(vc.placements.size() == 1);
+    CHECK(vc.placements[0].position == iii.placements[0].position);
+    CHECK(vc.placements[0].scale == iii.placements[0].scale);
+    CHECK(vc.placements[0].interior == 5);
+    REQUIRE(sa.placements.size() == 1);
+    CHECK(sa.placements[0].scale == Vec3{1,1,1});
+}
+
+TEST_CASE("legacy water rectangles are converted without interpreting comments as data")
+{
+    const auto water = ReadLegacyWater("; header\n2, -10, -20, 10, 20 ; note\n");
+    REQUIRE(water.size() == 1);
+    REQUIRE(water[0].corners.size() == 4);
+    CHECK(water[0].corners[0] == Vec3{-10,-20,2});
+    CHECK(water[0].corners[2] == Vec3{10,20,2});
+}
